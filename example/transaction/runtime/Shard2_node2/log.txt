@@ -1717,3 +1717,317 @@ I20251214 22:00:49.688943 140652293633728 snapshot.cpp:648] Renaming ./data/snap
 I20251214 22:00:49.688982 140652293633728 snapshot.cpp:519] Deleting ./data/snapshot/snapshot_00000000000000000154
 I20251214 22:00:49.689233 140652293633728 snapshot_executor.cpp:234] node Shard2:127.0.0.1:8201:0:0 snapshot_save_done, last_included_index=160 last_included_term=160
 I20251214 22:00:49.695362 140652293633728 log.cpp:1165] log save_meta ./data/log/log_meta first_log_index: 155 time: 6006
+I20251214 22:00:47.026579 140652310419136 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 161 current_term 160 granted 1 rejected_by_lease 0
+I20251214 22:00:47.027506 140652310419136 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 161 current_term 160 log_is_ok 1 votable_time 0
+I20251214 22:00:47.033746 140652310419136 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 161 votedfor 0.0.0.0:0:0:0 time: 6168
+I20251214 22:00:47.033779 140652310419136 replicator.cpp:1004] Group Shard2 Replicator=6378026434565 is going to quit
+I20251214 22:00:47.033785 140652310419136 replicator.cpp:1268] Replicator=6378026434565 is going to quit
+I20251214 22:00:47.033840 140652310419136 replicator.cpp:1004] Group Shard2 Replicator=3753801416753 is going to quit
+I20251214 22:00:47.033846 140652310419136 replicator.cpp:1268] Replicator=3753801416753 is going to quit
+I20251214 22:00:47.040438 140652310419136 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 161 votedfor 127.0.0.1:8202:0:0 time: 6533
+I20251214 22:00:47.040677 140652310419136 server.cpp:155] Leader stop
+I20251214 22:00:47.142274 140652327204544 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:00:51.547884 140652568540864 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 162 current_term 161 granted 1 rejected_by_lease 0
+I20251214 22:00:51.548382 140652276848320 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8200:0:0 in term 162 current_term 161 log_is_ok 1 votable_time 0
+I20251214 22:00:51.552808 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 162 votedfor 0.0.0.0:0:0:0 time: 4379
+I20251214 22:00:51.555121 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 162 votedfor 127.0.0.1:8200:0:0 time: 2284
+I20251214 22:00:51.555190 140652285241024 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 162 start pre_vote
+W20251214 22:00:51.556839 140652293633728 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 473 current_ctx_version 475
+W20251214 22:00:51.558515 140652293633728 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8200:0:0 ctx_version 473 current_ctx_version 475
+I20251214 22:00:51.658210 140652293633728 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:00:56.104304 140652327204544 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 163 current_term 162 granted 1 rejected_by_lease 0
+I20251214 22:00:56.105672 140652310419136 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 163 current_term 162 log_is_ok 1 votable_time 0
+I20251214 22:00:56.124486 140652310419136 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 163 votedfor 0.0.0.0:0:0:0 time: 18680
+I20251214 22:00:56.132117 140652310419136 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 163 votedfor 127.0.0.1:8202:0:0 time: 7529
+I20251214 22:00:56.236017 140652293633728 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:11.848801 140652285241024 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 163 start pre_vote
+I20251214 22:01:11.850685 140652276848320 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8202:0:0 term 163 granted 1 rejected_by_lease 0 disrupted 1
+I20251214 22:01:11.850823 140652276848320 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 163 start vote and grant vote self
+I20251214 22:01:11.857693 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 164 votedfor 127.0.0.1:8201:0:0 time: 6270
+W20251214 22:01:11.858197 140652293633728 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8200:0:0 ctx_version 480 current_ctx_version 481
+I20251214 22:01:11.862497 140652293633728 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8202:0:0 term 164 granted 1 rejected_by_lease 0 disrupted 1
+I20251214 22:01:11.862564 140652293633728 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 164 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:01:11.862609 140652293633728 replicator.cpp:144] Replicator=3749506449558@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:01:11.862853 140652293633728 replicator.cpp:144] Replicator=16514149253178@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:01:11.863146 140652310419136 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8200:0:0 ctx_version 115 current_ctx_version 116
+I20251214 22:01:11.871021 140652310419136 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:11.871296 140652310419136 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:11.871346 140652310419136 server.cpp:150] Leader start at term 164
+I20251214 22:01:19.717006 140651630937792 node.cpp:982] node Shard2:127.0.0.1:8201:0:0 starts to do snapshot
+I20251214 22:01:19.722113 140651630937792 snapshot.cpp:642] Deleting ./data/snapshot/snapshot_00000000000000000164
+I20251214 22:01:19.722256 140651630937792 snapshot.cpp:648] Renaming ./data/snapshot/temp to ./data/snapshot/snapshot_00000000000000000164
+I20251214 22:01:19.722312 140651630937792 snapshot.cpp:519] Deleting ./data/snapshot/snapshot_00000000000000000160
+I20251214 22:01:19.722628 140651630937792 snapshot_executor.cpp:234] node Shard2:127.0.0.1:8201:0:0 snapshot_save_done, last_included_index=164 last_included_term=164
+I20251214 22:01:19.726537 140651630937792 log.cpp:1165] log save_meta ./data/log/log_meta first_log_index: 161 time: 3776
+I20251214 22:01:17.412417 140651622545088 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 165 current_term 164 granted 1 rejected_by_lease 0
+I20251214 22:01:17.414386 140651622545088 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8200:0:0 in term 165 current_term 164 log_is_ok 1 votable_time 0
+I20251214 22:01:17.420695 140651622545088 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 165 votedfor 0.0.0.0:0:0:0 time: 6094
+I20251214 22:01:17.420811 140651622545088 replicator.cpp:1004] Group Shard2 Replicator=3749506449558 is going to quit
+I20251214 22:01:17.420829 140651622545088 replicator.cpp:1268] Replicator=3749506449558 is going to quit
+I20251214 22:01:17.421077 140651622545088 replicator.cpp:1004] Group Shard2 Replicator=16514149253178 is going to quit
+I20251214 22:01:17.421099 140651622545088 replicator.cpp:1268] Replicator=16514149253178 is going to quit
+I20251214 22:01:17.430631 140651622545088 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 165 votedfor 127.0.0.1:8200:0:0 time: 9325
+I20251214 22:01:17.431065 140651622545088 server.cpp:155] Leader stop
+I20251214 22:01:17.538916 140651639330496 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:21.822852 140651245070016 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 166 current_term 165 granted 1 rejected_by_lease 0
+I20251214 22:01:21.835072 140651656115904 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 166 current_term 165 log_is_ok 1 votable_time 0
+I20251214 22:01:21.840451 140651656115904 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 166 votedfor 0.0.0.0:0:0:0 time: 5202
+I20251214 22:01:21.844866 140651656115904 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 166 votedfor 127.0.0.1:8202:0:0 time: 4324
+I20251214 22:01:21.956774 140651245070016 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:26.539184 140652568540864 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 166 start pre_vote
+I20251214 22:01:26.539811 140651630937792 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 166 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:01:26.539841 140651630937792 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 166 start vote and grant vote self
+I20251214 22:01:26.542856 140651630937792 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 167 votedfor 127.0.0.1:8201:0:0 time: 2806
+W20251214 22:01:26.542928 140651656115904 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 489 current_ctx_version 490
+I20251214 22:01:26.550893 140651622545088 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8200:0:0 term 167 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:01:26.550949 140651622545088 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 167 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:01:26.550980 140651622545088 replicator.cpp:144] Replicator=6000069312602@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:01:26.551137 140651622545088 replicator.cpp:144] Replicator=3749506449562@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:01:26.553010 140651253462720 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8202:0:0 ctx_version 117 current_ctx_version 118
+I20251214 22:01:26.554538 140651253462720 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:26.554567 140651253462720 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:26.554583 140651253462720 server.cpp:150] Leader start at term 167
+I20251214 22:01:32.375869 140651245070016 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 168 current_term 167 granted 1 rejected_by_lease 0
+I20251214 22:01:32.377891 140651656115904 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8200:0:0 in term 168 current_term 167 log_is_ok 1 votable_time 0
+I20251214 22:01:32.378068 140651253462720 server.cpp:155] Leader stop
+I20251214 22:01:32.383730 140651656115904 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 168 votedfor 0.0.0.0:0:0:0 time: 5698
+I20251214 22:01:32.383803 140651656115904 replicator.cpp:1004] Group Shard2 Replicator=6000069312602 is going to quit
+I20251214 22:01:32.383815 140651656115904 replicator.cpp:1268] Replicator=6000069312602 is going to quit
+I20251214 22:01:32.384021 140651656115904 replicator.cpp:1004] Group Shard2 Replicator=3749506449562 is going to quit
+I20251214 22:01:32.384039 140651656115904 replicator.cpp:1268] Replicator=3749506449562 is going to quit
+I20251214 22:01:32.391381 140651656115904 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 168 votedfor 127.0.0.1:8200:0:0 time: 7219
+I20251214 22:01:32.493246 140651639330496 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:36.286433 140652276848320 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 168 start pre_vote
+I20251214 22:01:36.287861 140651245070016 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8202:0:0 term 168 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:01:36.287923 140651245070016 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 168 start vote and grant vote self
+I20251214 22:01:36.293669 140651245070016 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 169 votedfor 127.0.0.1:8201:0:0 time: 5279
+W20251214 22:01:36.293935 140651630937792 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8200:0:0 ctx_version 494 current_ctx_version 495
+I20251214 22:01:36.301990 140651614152384 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8200:0:0 term 169 granted 1 rejected_by_lease 0 disrupted 1
+I20251214 22:01:36.302072 140651614152384 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 169 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:01:36.302129 140651614152384 replicator.cpp:144] Replicator=5312874545213@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:01:36.302513 140651614152384 replicator.cpp:144] Replicator=15418932592649@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:01:36.305724 140651622545088 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8202:0:0 ctx_version 119 current_ctx_version 120
+I20251214 22:01:36.308033 140651622545088 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:36.308107 140651622545088 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:36.308141 140651622545088 server.cpp:150] Leader start at term 169
+I20251214 22:01:41.377972 140651656115904 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 170 current_term 169 granted 1 rejected_by_lease 0
+I20251214 22:01:41.383020 140651630937792 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 170 current_term 169 log_is_ok 1 votable_time 0
+I20251214 22:01:41.383137 140651622545088 server.cpp:155] Leader stop
+I20251214 22:01:41.386034 140651630937792 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 170 votedfor 0.0.0.0:0:0:0 time: 2928
+I20251214 22:01:41.386080 140651630937792 replicator.cpp:1004] Group Shard2 Replicator=5312874545213 is going to quit
+I20251214 22:01:41.386088 140651630937792 replicator.cpp:1268] Replicator=5312874545213 is going to quit
+I20251214 22:01:41.386197 140651630937792 replicator.cpp:1004] Group Shard2 Replicator=15418932592649 is going to quit
+I20251214 22:01:41.386208 140651630937792 replicator.cpp:1268] Replicator=15418932592649 is going to quit
+I20251214 22:01:41.391435 140651630937792 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 170 votedfor 127.0.0.1:8202:0:0 time: 5139
+I20251214 22:01:41.495443 140651639330496 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:47.578300 140651656115904 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 171 current_term 170 granted 1 rejected_by_lease 0
+I20251214 22:01:47.590894 140651614152384 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8200:0:0 in term 171 current_term 170 log_is_ok 1 votable_time 0
+I20251214 22:01:47.600243 140651614152384 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 171 votedfor 0.0.0.0:0:0:0 time: 9186
+I20251214 22:01:47.607817 140651614152384 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 171 votedfor 127.0.0.1:8200:0:0 time: 7515
+I20251214 22:01:47.708261 140651622545088 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:49.723747 140652568540864 node.cpp:982] node Shard2:127.0.0.1:8201:0:0 starts to do snapshot
+I20251214 22:01:49.728769 140652568540864 snapshot.cpp:642] Deleting ./data/snapshot/snapshot_00000000000000000171
+I20251214 22:01:49.728990 140652568540864 snapshot.cpp:648] Renaming ./data/snapshot/temp to ./data/snapshot/snapshot_00000000000000000171
+I20251214 22:01:49.729056 140652568540864 snapshot.cpp:519] Deleting ./data/snapshot/snapshot_00000000000000000164
+I20251214 22:01:49.730529 140652568540864 snapshot_executor.cpp:234] node Shard2:127.0.0.1:8201:0:0 snapshot_save_done, last_included_index=171 last_included_term=171
+I20251214 22:01:49.732827 140652568540864 log.cpp:1165] log save_meta ./data/log/log_meta first_log_index: 165 time: 2233
+I20251214 22:01:51.966556 140652285241024 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 171 start pre_vote
+I20251214 22:01:51.967676 140651656115904 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 171 granted 1 rejected_by_lease 0 disrupted 1
+I20251214 22:01:51.967745 140651656115904 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 171 start vote and grant vote self
+I20251214 22:01:51.975765 140651656115904 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 172 votedfor 127.0.0.1:8201:0:0 time: 7668
+W20251214 22:01:51.976005 140651656115904 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 503 current_ctx_version 504
+I20251214 22:01:51.983681 140651656115904 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8202:0:0 term 172 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:01:51.983736 140651656115904 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 172 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:01:51.983774 140651656115904 replicator.cpp:144] Replicator=6575594930197@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:01:51.984002 140651656115904 replicator.cpp:144] Replicator=8207682502695@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:01:51.986462 140651639330496 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8200:0:0 ctx_version 121 current_ctx_version 122
+I20251214 22:01:51.988286 140651639330496 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:51.988330 140651639330496 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:01:51.988373 140651639330496 server.cpp:150] Leader start at term 172
+I20251214 22:01:56.671357 140652285241024 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 173 current_term 172 granted 1 rejected_by_lease 0
+I20251214 22:01:56.672609 140652568540864 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 173 current_term 172 log_is_ok 1 votable_time 0
+I20251214 22:01:56.672832 140652293633728 server.cpp:155] Leader stop
+I20251214 22:01:56.680410 140652568540864 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 173 votedfor 0.0.0.0:0:0:0 time: 7698
+I20251214 22:01:56.680464 140652568540864 replicator.cpp:1004] Group Shard2 Replicator=6575594930197 is going to quit
+I20251214 22:01:56.680473 140652568540864 replicator.cpp:1268] Replicator=6575594930197 is going to quit
+I20251214 22:01:56.680570 140652568540864 replicator.cpp:1004] Group Shard2 Replicator=8207682502695 is going to quit
+I20251214 22:01:56.680581 140652568540864 replicator.cpp:1268] Replicator=8207682502695 is going to quit
+I20251214 22:01:56.683822 140652568540864 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 173 votedfor 127.0.0.1:8202:0:0 time: 3158
+I20251214 22:01:56.786687 140652285241024 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:19.726141 140652327204544 node.cpp:982] node Shard2:127.0.0.1:8201:0:0 starts to do snapshot
+I20251214 22:02:19.733203 140652327204544 snapshot.cpp:642] Deleting ./data/snapshot/snapshot_00000000000000000173
+I20251214 22:02:19.733236 140652327204544 snapshot.cpp:648] Renaming ./data/snapshot/temp to ./data/snapshot/snapshot_00000000000000000173
+I20251214 22:02:19.733257 140652327204544 snapshot.cpp:519] Deleting ./data/snapshot/snapshot_00000000000000000171
+I20251214 22:02:19.733390 140652327204544 snapshot_executor.cpp:234] node Shard2:127.0.0.1:8201:0:0 snapshot_save_done, last_included_index=173 last_included_term=173
+I20251214 22:02:19.735333 140652327204544 log.cpp:1165] log save_meta ./data/log/log_meta first_log_index: 172 time: 1882
+I20251214 22:02:27.042039 140652568540864 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 173 start pre_vote
+I20251214 22:02:27.042729 140652293633728 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 173 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:02:27.042762 140652293633728 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 173 start vote and grant vote self
+I20251214 22:02:27.045790 140652293633728 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 174 votedfor 127.0.0.1:8201:0:0 time: 2837
+W20251214 22:02:27.045900 140652293633728 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 508 current_ctx_version 509
+I20251214 22:02:27.052305 140652293633728 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8200:0:0 term 174 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:02:27.052338 140652293633728 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 174 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:02:27.052365 140652293633728 replicator.cpp:144] Replicator=7000796692562@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:02:27.052517 140652293633728 replicator.cpp:144] Replicator=8207682502704@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:02:27.053826 140652568540864 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8202:0:0 ctx_version 123 current_ctx_version 124
+I20251214 22:02:27.055449 140652568540864 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:27.055475 140652568540864 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:27.055489 140652568540864 server.cpp:150] Leader start at term 174
+I20251214 22:02:31.294249 140652568540864 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 175 current_term 174 granted 1 rejected_by_lease 0
+I20251214 22:02:31.295224 140652327204544 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 175 current_term 174 log_is_ok 1 votable_time 0
+I20251214 22:02:31.295350 140652276848320 server.cpp:155] Leader stop
+I20251214 22:02:31.305523 140652327204544 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 175 votedfor 0.0.0.0:0:0:0 time: 10196
+I20251214 22:02:31.305583 140652327204544 replicator.cpp:1004] Group Shard2 Replicator=7000796692562 is going to quit
+I20251214 22:02:31.305595 140652327204544 replicator.cpp:1268] Replicator=7000796692562 is going to quit
+I20251214 22:02:31.305703 140652327204544 replicator.cpp:1004] Group Shard2 Replicator=8207682502704 is going to quit
+I20251214 22:02:31.305716 140652327204544 replicator.cpp:1268] Replicator=8207682502704 is going to quit
+I20251214 22:02:31.311543 140652327204544 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 175 votedfor 127.0.0.1:8202:0:0 time: 5723
+I20251214 22:02:31.411346 140652568540864 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:37.434907 140652285241024 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 175 start pre_vote
+I20251214 22:02:37.436364 140652276848320 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 175 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:02:37.436439 140652276848320 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 175 start vote and grant vote self
+I20251214 22:02:37.444971 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 176 votedfor 127.0.0.1:8201:0:0 time: 8011
+W20251214 22:02:37.445267 140652327204544 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 513 current_ctx_version 514
+I20251214 22:02:37.449255 140652568540864 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8200:0:0 term 176 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:02:37.449306 140652568540864 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 176 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:02:37.449343 140652568540864 replicator.cpp:144] Replicator=6287832121370@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:02:37.449570 140652568540864 replicator.cpp:144] Replicator=5488968204333@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:02:37.452380 140652293633728 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8202:0:0 ctx_version 125 current_ctx_version 126
+I20251214 22:02:37.454040 140652293633728 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:37.454170 140652293633728 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:37.454217 140652293633728 server.cpp:150] Leader start at term 176
+I20251214 22:02:42.254485 140652276848320 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 177 current_term 176 granted 1 rejected_by_lease 0
+I20251214 22:02:42.255632 140652285241024 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8200:0:0 in term 177 current_term 176 log_is_ok 1 votable_time 0
+I20251214 22:02:42.255754 140652293633728 server.cpp:155] Leader stop
+I20251214 22:02:42.263985 140652285241024 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 177 votedfor 0.0.0.0:0:0:0 time: 8238
+I20251214 22:02:42.264049 140652285241024 replicator.cpp:1004] Group Shard2 Replicator=6287832121370 is going to quit
+I20251214 22:02:42.264061 140652285241024 replicator.cpp:1268] Replicator=6287832121370 is going to quit
+I20251214 22:02:42.264183 140652285241024 replicator.cpp:1004] Group Shard2 Replicator=5488968204333 is going to quit
+I20251214 22:02:42.264197 140652285241024 replicator.cpp:1268] Replicator=5488968204333 is going to quit
+I20251214 22:02:42.271466 140652285241024 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 177 votedfor 127.0.0.1:8200:0:0 time: 7141
+I20251214 22:02:42.373682 140652276848320 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:46.478575 140652293633728 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 178 current_term 177 granted 1 rejected_by_lease 0
+I20251214 22:02:46.480470 140652568540864 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 178 current_term 177 log_is_ok 1 votable_time 0
+I20251214 22:02:46.486913 140652568540864 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 178 votedfor 0.0.0.0:0:0:0 time: 6293
+I20251214 22:02:46.490803 140652568540864 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 178 votedfor 127.0.0.1:8202:0:0 time: 3817
+I20251214 22:02:46.597091 140652293633728 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:55.093246 140652568540864 node.cpp:982] node Shard2:127.0.0.1:8201:0:0 starts to do snapshot
+I20251214 22:02:49.288309 140652568540864 snapshot.cpp:642] Deleting ./data/snapshot/snapshot_00000000000000000178
+I20251214 22:02:49.288401 140652568540864 snapshot.cpp:648] Renaming ./data/snapshot/temp to ./data/snapshot/snapshot_00000000000000000178
+I20251214 22:02:49.288453 140652568540864 snapshot.cpp:519] Deleting ./data/snapshot/snapshot_00000000000000000173
+I20251214 22:02:49.288841 140652568540864 snapshot_executor.cpp:234] node Shard2:127.0.0.1:8201:0:0 snapshot_save_done, last_included_index=178 last_included_term=178
+I20251214 22:02:49.296626 140652568540864 log.cpp:1165] log save_meta ./data/log/log_meta first_log_index: 174 time: 7660
+I20251214 22:02:51.676743 140652327204544 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 179 current_term 178 granted 1 rejected_by_lease 0
+I20251214 22:02:51.678797 140652327204544 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8200:0:0 in term 179 current_term 178 log_is_ok 1 votable_time 0
+I20251214 22:02:51.689326 140652327204544 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 179 votedfor 0.0.0.0:0:0:0 time: 10326
+I20251214 22:02:51.694910 140652327204544 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 179 votedfor 127.0.0.1:8200:0:0 time: 5453
+I20251214 22:02:51.804995 140652310419136 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:02:56.533676 140652276848320 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 180 current_term 179 granted 1 rejected_by_lease 0
+I20251214 22:02:56.534277 140652285241024 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 180 current_term 179 log_is_ok 1 votable_time 0
+I20251214 22:02:56.537478 140652285241024 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 180 votedfor 0.0.0.0:0:0:0 time: 3129
+I20251214 22:02:56.540147 140652285241024 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 180 votedfor 127.0.0.1:8202:0:0 time: 2536
+I20251214 22:02:56.642784 140652276848320 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:01.319406 140652276848320 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 180 start pre_vote
+I20251214 22:03:01.321233 140652293633728 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 180 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:03:01.321398 140652293633728 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 180 start vote and grant vote self
+I20251214 22:03:01.331460 140652293633728 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 181 votedfor 127.0.0.1:8201:0:0 time: 9430
+W20251214 22:03:01.331649 140652310419136 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 530 current_ctx_version 531
+I20251214 22:03:01.335296 140652310419136 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8202:0:0 term 181 granted 1 rejected_by_lease 0 disrupted 1
+I20251214 22:03:01.335345 140652310419136 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 181 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:03:01.335379 140652310419136 replicator.cpp:144] Replicator=17995912970311@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:03:01.335631 140652310419136 replicator.cpp:144] Replicator=1576252997669@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:03:01.335880 140652568540864 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8200:0:0 ctx_version 127 current_ctx_version 128
+I20251214 22:03:01.340165 140652568540864 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:01.340213 140652568540864 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:01.340269 140652568540864 server.cpp:150] Leader start at term 181
+I20251214 22:03:06.386110 140652568540864 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 182 current_term 181 granted 1 rejected_by_lease 0
+I20251214 22:03:06.388110 140652327204544 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 182 current_term 181 log_is_ok 1 votable_time 0
+I20251214 22:03:06.388237 140652293633728 server.cpp:155] Leader stop
+I20251214 22:03:06.394666 140652327204544 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 182 votedfor 0.0.0.0:0:0:0 time: 6378
+I20251214 22:03:06.394780 140652327204544 replicator.cpp:1004] Group Shard2 Replicator=17995912970311 is going to quit
+I20251214 22:03:06.394796 140652327204544 replicator.cpp:1268] Replicator=17995912970311 is going to quit
+I20251214 22:03:06.394931 140652327204544 replicator.cpp:1004] Group Shard2 Replicator=1576252997669 is going to quit
+I20251214 22:03:06.394943 140652327204544 replicator.cpp:1268] Replicator=1576252997669 is going to quit
+I20251214 22:03:06.405127 140652327204544 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 182 votedfor 127.0.0.1:8202:0:0 time: 9949
+I20251214 22:03:06.502366 140652568540864 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:12.578403 140652285241024 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 182 start pre_vote
+I20251214 22:03:12.579331 140652293633728 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 182 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:03:12.579361 140652293633728 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 182 start vote and grant vote self
+I20251214 22:03:12.583623 140652293633728 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 183 votedfor 127.0.0.1:8201:0:0 time: 4030
+W20251214 22:03:12.583697 140652310419136 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 535 current_ctx_version 536
+I20251214 22:03:12.586250 140652327204544 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8200:0:0 term 183 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:03:12.586275 140652327204544 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 183 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:03:12.586310 140652327204544 replicator.cpp:144] Replicator=6412386172957@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:03:12.586429 140652327204544 replicator.cpp:144] Replicator=17995912970315@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:03:12.588001 140652568540864 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8202:0:0 ctx_version 129 current_ctx_version 130
+I20251214 22:03:12.589472 140652327204544 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 184 current_term 183 granted 0 rejected_by_lease 0
+I20251214 22:03:12.589634 140652310419136 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:12.589652 140652310419136 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:12.589667 140652310419136 server.cpp:150] Leader start at term 183
+I20251214 22:03:17.176372 140652327204544 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 184 current_term 183 granted 1 rejected_by_lease 0
+I20251214 22:03:17.177755 140652293633728 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 184 current_term 183 log_is_ok 1 votable_time 0
+I20251214 22:03:17.177913 140652285241024 server.cpp:155] Leader stop
+I20251214 22:03:17.184449 140652293633728 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 184 votedfor 0.0.0.0:0:0:0 time: 6562
+I20251214 22:03:17.184524 140652293633728 replicator.cpp:1004] Group Shard2 Replicator=6412386172957 is going to quit
+I20251214 22:03:17.184538 140652293633728 replicator.cpp:1268] Replicator=6412386172957 is going to quit
+I20251214 22:03:17.184677 140652293633728 replicator.cpp:1004] Group Shard2 Replicator=17995912970315 is going to quit
+I20251214 22:03:17.184692 140652293633728 replicator.cpp:1268] Replicator=17995912970315 is going to quit
+I20251214 22:03:17.190244 140652293633728 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 184 votedfor 127.0.0.1:8202:0:0 time: 5457
+I20251214 22:03:17.293983 140652327204544 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:22.133223 140652276848320 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 184 start pre_vote
+I20251214 22:03:22.139938 140652310419136 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 184 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:03:22.140026 140652310419136 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 184 start vote and grant vote self
+I20251214 22:03:22.145973 140652310419136 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 185 votedfor 127.0.0.1:8201:0:0 time: 4835
+W20251214 22:03:22.146189 140652285241024 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 540 current_ctx_version 541
+I20251214 22:03:22.150116 140652276848320 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8200:0:0 term 185 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:03:22.150184 140652276848320 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 185 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:03:22.150228 140652276848320 replicator.cpp:144] Replicator=6283537154081@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:03:22.150505 140652276848320 replicator.cpp:144] Replicator=17746804867133@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:03:22.150973 140652327204544 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8202:0:0 ctx_version 131 current_ctx_version 132
+I20251214 22:03:22.159089 140652327204544 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:22.159153 140652327204544 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:22.159240 140652310419136 server.cpp:150] Leader start at term 185
+I20251214 22:03:29.941448 140652276848320 node.cpp:982] node Shard2:127.0.0.1:8201:0:0 starts to do snapshot
+I20251214 22:03:29.951198 140652276848320 snapshot.cpp:642] Deleting ./data/snapshot/snapshot_00000000000000000185
+I20251214 22:03:29.951283 140652276848320 snapshot.cpp:648] Renaming ./data/snapshot/temp to ./data/snapshot/snapshot_00000000000000000185
+I20251214 22:03:29.951346 140652276848320 snapshot.cpp:519] Deleting ./data/snapshot/snapshot_00000000000000000178
+I20251214 22:03:29.951892 140652276848320 snapshot_executor.cpp:234] node Shard2:127.0.0.1:8201:0:0 snapshot_save_done, last_included_index=185 last_included_term=185
+I20251214 22:03:29.956867 140652276848320 log.cpp:1165] log save_meta ./data/log/log_meta first_log_index: 179 time: 4797
+I20251214 22:03:27.420331 140652293633728 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 186 current_term 185 granted 1 rejected_by_lease 0
+I20251214 22:03:27.421512 140652293633728 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 186 current_term 185 log_is_ok 1 votable_time 0
+I20251214 22:03:27.435590 140652293633728 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 186 votedfor 0.0.0.0:0:0:0 time: 14000
+I20251214 22:03:27.435724 140652293633728 replicator.cpp:1004] Group Shard2 Replicator=6283537154081 is going to quit
+I20251214 22:03:27.435744 140652293633728 replicator.cpp:1268] Replicator=6283537154081 is going to quit
+I20251214 22:03:27.435951 140652293633728 replicator.cpp:1004] Group Shard2 Replicator=17746804867133 is going to quit
+I20251214 22:03:27.435971 140652293633728 replicator.cpp:1268] Replicator=17746804867133 is going to quit
+I20251214 22:03:27.443680 140652293633728 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 186 votedfor 127.0.0.1:8202:0:0 time: 7534
+I20251214 22:03:27.443963 140652293633728 server.cpp:155] Leader stop
+I20251214 22:03:27.546012 140652285241024 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:31.934618 140652310419136 node.cpp:1624] node Shard2:127.0.0.1:8201:0:0 term 186 start pre_vote
+I20251214 22:03:31.936131 140652568540864 node.cpp:1549] node Shard2:127.0.0.1:8201:0:0 received PreVoteResponse from 127.0.0.1:8200:0:0 term 186 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:03:31.936210 140652568540864 node.cpp:1690] node Shard2:127.0.0.1:8201:0:0 term 186 start vote and grant vote self
+I20251214 22:03:31.944335 140652568540864 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 187 votedfor 127.0.0.1:8201:0:0 time: 7663
+W20251214 22:03:31.944439 140652276848320 node.cpp:1516] node Shard2:127.0.0.1:8201:0:0 received invalid PreVoteResponse from 127.0.0.1:8202:0:0 ctx_version 545 current_ctx_version 546
+I20251214 22:03:31.951686 140652310419136 node.cpp:1440] node Shard2:127.0.0.1:8201:0:0 received RequestVoteResponse from 127.0.0.1:8200:0:0 term 187 granted 1 rejected_by_lease 0 disrupted 0
+I20251214 22:03:31.951738 140652310419136 node.cpp:1944] node Shard2:127.0.0.1:8201:0:0 term 187 become leader of group 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0 
+I20251214 22:03:31.951775 140652310419136 replicator.cpp:144] Replicator=8284991914062@127.0.0.1:8200:0:0 is started, group Shard2
+I20251214 22:03:31.951999 140652310419136 replicator.cpp:144] Replicator=7374458847257@127.0.0.1:8202:0:0 is started, group Shard2
+W20251214 22:03:31.955742 140652293633728 node.cpp:1407] node Shard2:127.0.0.1:8201:0:0 received invalid RequestVoteResponse from 127.0.0.1:8202:0:0 ctx_version 133 current_ctx_version 134
+I20251214 22:03:31.959109 140652293633728 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:31.959154 140652293633728 node.cpp:3342] node Shard2:127.0.0.1:8201:0:0 reset ConfigurationCtx, new_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0, old_peers: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:31.959178 140652293633728 server.cpp:150] Leader start at term 187
+I20251214 22:03:36.378307 140652568540864 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8200:0:0 in term 188 current_term 187 granted 1 rejected_by_lease 0
+I20251214 22:03:36.379662 140652276848320 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8200:0:0 in term 188 current_term 187 log_is_ok 1 votable_time 0
+I20251214 22:03:36.379844 140652310419136 server.cpp:155] Leader stop
+I20251214 22:03:36.387510 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 188 votedfor 0.0.0.0:0:0:0 time: 7668
+I20251214 22:03:36.387575 140652276848320 replicator.cpp:1004] Group Shard2 Replicator=8284991914062 is going to quit
+I20251214 22:03:36.387587 140652276848320 replicator.cpp:1268] Replicator=8284991914062 is going to quit
+I20251214 22:03:36.387705 140652276848320 replicator.cpp:1004] Group Shard2 Replicator=7374458847257 is going to quit
+I20251214 22:03:36.387735 140652276848320 replicator.cpp:1268] Replicator=7374458847257 is going to quit
+I20251214 22:03:36.391563 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 188 votedfor 127.0.0.1:8200:0:0 time: 3722
+I20251214 22:03:36.495900 140652568540864 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
+I20251214 22:03:41.436326 140652327204544 node.cpp:2165] node Shard2:127.0.0.1:8201:0:0 received PreVote from 127.0.0.1:8202:0:0 in term 189 current_term 188 granted 1 rejected_by_lease 0
+I20251214 22:03:41.438976 140652276848320 node.cpp:2247] node Shard2:127.0.0.1:8201:0:0 received RequestVote from 127.0.0.1:8202:0:0 in term 189 current_term 188 log_is_ok 1 votable_time 0
+I20251214 22:03:41.444367 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 189 votedfor 0.0.0.0:0:0:0 time: 5227
+I20251214 22:03:41.448682 140652276848320 raft_meta.cpp:546] Saved single stable meta, path ./data/raft_meta term 189 votedfor 127.0.0.1:8202:0:0 time: 4228
+I20251214 22:03:41.550566 140652327204544 server.cpp:167] Configuration committed: 127.0.0.1:8200:0:0,127.0.0.1:8201:0:0,127.0.0.1:8202:0:0
