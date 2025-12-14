@@ -1,0 +1,122 @@
+syntax="proto2";
+
+package transaction;
+
+option cc_generic_services = true;
+
+// --- Core Blockchain Structures ---
+
+message Transaction {
+    required string tx_id = 1;
+    required string sender = 2;
+    required string receiver = 3;
+    required int64 amount = 4;
+    required uint64 nonce = 5;
+    optional bytes signature = 6;
+    optional bytes payload = 7;
+    // For cross-shard routing
+    required string sender_shard = 8;
+    required string receiver_shard = 9;
+}
+
+message BlockHeader {
+    required int64 height = 1;
+    required bytes parent_hash = 2;
+    required int64 timestamp = 3;
+    required bytes tx_root = 4;      // Merkle root of txs
+    required bytes state_root = 5;   // Merkle root of state
+    required bytes receipt_root = 6; // Merkle root of outgoing receipts
+}
+
+message Receipt {
+    required string tx_id = 1;
+    required string sender = 2;
+    required string receiver = 3;
+    required int64 amount = 4;
+    required string from_shard = 5;
+    required string to_shard = 6;
+    required bool status = 7; // true for success
+}
+
+message Block {
+    required BlockHeader header = 1;
+    repeated Transaction txs = 2;
+    // Receipts generated in this block (for cross-shard)
+    repeated Receipt outgoing_receipts = 3; 
+    // Incoming receipts processed in this block
+    repeated Receipt incoming_receipts = 4;
+}
+
+// --- RPC Messages ---
+
+message SubmitTxRequest {
+    required Transaction tx = 1;
+}
+
+message SubmitTxResponse {
+    required bool success = 1;
+    optional string message = 2;
+}
+
+// For cross-shard communication
+message PushReceiptRequest {
+    repeated Receipt receipts = 1;
+    // Proof that these receipts are in a finalized block of the sender shard
+    optional bytes merkle_proof = 2; 
+    required int64 source_block_height = 3;
+    required string source_shard = 4;
+}
+
+message PushReceiptResponse {
+    required bool success = 1;
+    optional string message = 2;
+}
+
+message AccountQueryRequest {
+    required string account = 1;
+}
+
+message AccountQueryResponse {
+    required int64 balance = 1;
+    required uint64 nonce = 2;
+}
+
+// --- EC Messages ---
+
+message StoreChunkRequest {
+    required int64 block_height = 1;
+    required int32 chunk_index = 2;
+    required bytes chunk_data = 3;
+    required string source_shard = 4;
+}
+
+message StoreChunkResponse {
+    required bool success = 1;
+    optional string message = 2;
+}
+
+message GetChunkRequest {
+    required int64 block_height = 1;
+    required int32 chunk_index = 2;
+}
+
+message GetChunkResponse {
+    required bool success = 1;
+    optional bytes chunk_data = 2;
+    optional string message = 3;
+}
+
+service BlockchainService {
+    // Client submits transaction
+    rpc SubmitTx(SubmitTxRequest) returns (SubmitTxResponse);
+    
+    // Other shards push receipts to this shard
+    rpc PushReceipts(PushReceiptRequest) returns (PushReceiptResponse);
+
+    // Query account state
+    rpc QueryAccount(AccountQueryRequest) returns (AccountQueryResponse);
+
+    // EC Storage
+    rpc StoreChunk(StoreChunkRequest) returns (StoreChunkResponse);
+    rpc GetChunk(GetChunkRequest) returns (GetChunkResponse);
+}
