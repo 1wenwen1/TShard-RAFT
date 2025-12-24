@@ -96,7 +96,6 @@ public:
     }
 
     // --- Raft StateMachine Impl ---
-    // Refer to raft.h for details of these virtual functions.
 
     void on_apply(braft::Iterator& iter) {
         for (; iter.valid(); iter.next()) {
@@ -172,11 +171,21 @@ public:
     void add_to_mempool(const Transaction& tx) {
         std::unique_lock<std::mutex> lock(_pool_mutex);
         _mempool.push_back(tx);
+        LOG(INFO) << "Added tx " << tx.tx_id() << " to mempool. Size: " << _mempool.size();
     }
 
-    void add_incoming_receipt(const Receipt& r) {
+    // 2PC Request Pools
+    void add_prepare_request(const PrepareRequest& req) {
         std::unique_lock<std::mutex> lock(_pool_mutex);
-        _incoming_receipt_pool.push_back(r);
+        _prepare_pool.push_back(req);
+    }
+    void add_commit_request(const CommitRequest& req) {
+        std::unique_lock<std::mutex> lock(_pool_mutex);
+        _commit_pool.push_back(req);
+    }
+    void add_abort_request(const AbortRequest& req) {
+        std::unique_lock<std::mutex> lock(_pool_mutex);
+        _abort_pool.push_back(req);
     }
 
     AccountState get_account_state(const std::string& acc) {
@@ -193,20 +202,43 @@ private:
         
         LOG(INFO) << "Processing Block Height: " << _block_height 
                   << " Txs: " << block.txs_size() 
-                  << " InReceipts: " << block.incoming_receipts_size();
+                  << " Prepares: " << block.prepares_size()
+                  << " Commits: " << block.commits_size()
+                  << " Aborts: " << block.aborts_size();
 
-        // 1. Process Incoming Receipts (Credit)
-        for (const auto& receipt : block.incoming_receipts()) {
-            _accounts[receipt.receiver()].balance += receipt.amount();
-            LOG(INFO) << "  [Receipt] Credit " << receipt.amount() << " to " << receipt.receiver() 
-                      << " from " << receipt.from_shard();
+        // 1. Process Prepares (Participant)
+        for (const auto& req : block.prepares()) {
+            LOG(INFO) << "  [2PC] Prepare " << req.tx_id() << " from " << req.coordinator_shard();
+            // In a real system, we would lock funds here.
+            // For this demo, we just record it.
+            _pending_2pc_txs[req.tx_id()] = req.tx();
         }
 
-        // 2. Process Transactions
+        // 2. Process Commits (Participant)
+        for (const auto& req : block.commits()) {
+            if (_pending_2pc_txs.count(req.tx_id())) {
+                Transaction tx = _pending_2pc_txs[req.tx_id()];
+                _accounts[tx.receiver()].balance += tx.amount();
+                _pending_2pc_txs.erase(req.tx_id());
+                LOG(INFO) << "  [2PC] Commit " << req.tx_id() << ". Credited " << tx.amount() << " to " << tx.receiver() << ". New Balance: " << _accounts[tx.receiver()].balance;
+            } else {
+                LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
+            }
+        }
+
+        // 3. Process Aborts (Participant)
+        for (const auto& req : block.aborts()) {
+            if (_pending_2pc_txs.count(req.tx_id())) {
+                _pending_2pc_txs.erase(req.tx_id());
+                LOG(INFO) << "  [2PC] Abort " << req.tx_id();
+            }
+        }
+
+        // 4. Process Transactions (Coordinator)
         for (const auto& tx : block.txs()) {
             // Check nonce
             if (tx.nonce() != _accounts[tx.sender()].nonce) {
-                LOG(WARNING) << "  [Tx] Failed: Invalid nonce " << tx.sender() << " Expected: " << _accounts[tx.sender()].nonce << " Got: " << tx.nonce();
+                LOG(WARNING) << "  [Tx] Failed: Invalid nonce " << tx.sender();
                 continue;
             }
 
@@ -225,11 +257,141 @@ private:
                 LOG(INFO) << "  [Tx] Intra-shard transfer " << tx.amount() 
                           << " from " << tx.sender() << " to " << tx.receiver();
             } else {
-                // Cross-shard
+                // Cross-shard: Start 2PC
                 LOG(INFO) << "  [Tx] Cross-shard transfer " << tx.amount() 
                           << " from " << tx.sender() << " to " << tx.receiver() 
-                          << " on shard " << tx.receiver_shard();
+                          << " on shard " << tx.receiver_shard() << ". Starting 2PC.";
+                
+                // Launch background thread to coordinate 2PC
+                start_2pc_coordinator(tx);
             }
+        }
+    }
+
+    struct CoordinatorArgs {
+        BlockchainStateMachine* fsm;
+        Transaction tx;
+    };
+
+    static void* coordinator_thread(void* arg) {
+        CoordinatorArgs* args = (CoordinatorArgs*)arg;
+        args->fsm->run_coordinator(args->tx);
+        delete args;
+        return NULL;
+    }
+
+    void start_2pc_coordinator(const Transaction& tx) {
+        CoordinatorArgs* args = new CoordinatorArgs{this, tx};
+        bthread_t tid;
+        if (bthread_start_background(&tid, NULL, coordinator_thread, args) != 0) {
+            LOG(ERROR) << "Fail to start coordinator thread";
+            delete args;
+        }
+    }
+
+    void run_coordinator(Transaction tx) {
+        std::string target_shard = tx.receiver_shard();
+        
+        // 1. Send Prepare
+        PrepareRequest prepare_req;
+        prepare_req.set_tx_id(tx.tx_id());
+        *prepare_req.mutable_tx() = tx;
+        prepare_req.set_coordinator_shard(FLAGS_group);
+
+        bool prepare_ok = false;
+        while (true) {
+            braft::PeerId leader;
+            if (braft::rtb::select_leader(target_shard, &leader) != 0) {
+                braft::rtb::update_configuration(target_shard, FLAGS_peer_conf);
+                braft::rtb::refresh_leader(target_shard, 1000);
+                bthread_usleep(1000000);
+                continue;
+            }
+            
+            brpc::Channel channel;
+            if (channel.Init(leader.addr, NULL) != 0) {
+                bthread_usleep(1000000);
+                continue;
+            }
+            
+            transaction::BlockchainService_Stub stub(&channel);
+            brpc::Controller cntl;
+            cntl.set_timeout_ms(2000);
+            transaction::PrepareResponse response;
+            stub.Prepare(&cntl, &prepare_req, &response, NULL);
+            
+            if (!cntl.Failed()) {
+                if (response.vote()) {
+                    prepare_ok = true;
+                    break;
+                } else {
+                    LOG(WARNING) << "2PC Prepare rejected by " << target_shard;
+                    break; // Abort
+                }
+            } else {
+                LOG(WARNING) << "2PC Prepare failed to " << target_shard << ": " << cntl.ErrorText();
+                bthread_usleep(1000000);
+            }
+        }
+
+        if (prepare_ok) {
+            // 2. Send Commit
+            CommitRequest commit_req;
+            commit_req.set_tx_id(tx.tx_id());
+            send_commit_with_retry(target_shard, commit_req);
+            LOG(INFO) << "2PC Transaction " << tx.tx_id() << " Committed.";
+        } else {
+            // 3. Send Abort (and refund locally)
+            AbortRequest abort_req;
+            abort_req.set_tx_id(tx.tx_id());
+            send_abort_with_retry(target_shard, abort_req);
+            
+            // Refund locally (simplified: just log it, or submit a refund tx)
+            // In a real system, we would submit a "RefundOp" to Raft.
+            LOG(ERROR) << "2PC Transaction " << tx.tx_id() << " Aborted. Refund needed (not implemented).";
+        }
+    }
+
+    void send_commit_with_retry(std::string target_shard, CommitRequest req) {
+        while (true) {
+            braft::PeerId leader;
+            if (braft::rtb::select_leader(target_shard, &leader) != 0) {
+                braft::rtb::update_configuration(target_shard, FLAGS_peer_conf);
+                braft::rtb::refresh_leader(target_shard, 1000);
+                bthread_usleep(1000000);
+                continue;
+            }
+            brpc::Channel channel;
+            if (channel.Init(leader.addr, NULL) != 0) { bthread_usleep(1000000); continue; }
+            transaction::BlockchainService_Stub stub(&channel);
+            brpc::Controller cntl;
+            cntl.set_timeout_ms(2000);
+            transaction::CommitResponse response;
+            stub.Commit(&cntl, &req, &response, NULL);
+            if (!cntl.Failed() && response.success()) break;
+            bthread_usleep(1000000);
+        }
+    }
+
+    void send_abort_with_retry(std::string target_shard, AbortRequest req) {
+        // Similar to commit, but for abort
+        while (true) {
+            braft::PeerId leader;
+            if (braft::rtb::select_leader(target_shard, &leader) != 0) {
+                braft::rtb::update_configuration(target_shard, FLAGS_peer_conf);
+                braft::rtb::refresh_leader(target_shard, 1000);
+                bthread_usleep(1000000);
+                continue;
+            }
+            brpc::Channel channel;
+            if (channel.Init(leader.addr, NULL) != 0) { bthread_usleep(1000000); continue; }
+            transaction::BlockchainService_Stub stub(&channel);
+            brpc::Controller cntl;
+            cntl.set_timeout_ms(2000);
+            transaction::AbortResponse response;
+            stub.Abort(&cntl, &req, &response, NULL);
+            if (!cntl.Failed() && response.success()) break;
+            bthread_usleep(1000000);
         }
     }
 
@@ -341,39 +503,34 @@ private:
     void produce_block() {
         Block block;
         std::vector<Transaction> txs_to_process;
-        std::vector<Receipt> receipts_to_process;
+        std::vector<PrepareRequest> prepares_to_process;
+        std::vector<CommitRequest> commits_to_process;
+        std::vector<AbortRequest> aborts_to_process;
 
         {
             std::unique_lock<std::mutex> lock(_pool_mutex);
-            // read txs and receipts from mempool
+            if (!_mempool.empty()) LOG(INFO) << "Producing block with " << _mempool.size() << " txs";
             txs_to_process.insert(txs_to_process.end(), _mempool.begin(), _mempool.end());
             _mempool.clear();
-            receipts_to_process.insert(receipts_to_process.end(), _incoming_receipt_pool.begin(), _incoming_receipt_pool.end());
-            _incoming_receipt_pool.clear();
+            
+            prepares_to_process.insert(prepares_to_process.end(), _prepare_pool.begin(), _prepare_pool.end());
+            _prepare_pool.clear();
+            
+            commits_to_process.insert(commits_to_process.end(), _commit_pool.begin(), _commit_pool.end());
+            _commit_pool.clear();
+            
+            aborts_to_process.insert(aborts_to_process.end(), _abort_pool.begin(), _abort_pool.end());
+            _abort_pool.clear();
         }
 
-        if (txs_to_process.empty() && receipts_to_process.empty()) {
+        if (txs_to_process.empty() && prepares_to_process.empty() && commits_to_process.empty() && aborts_to_process.empty()) {
             return; 
         }
 
-        for (const auto& r : receipts_to_process) {
-            *block.add_incoming_receipts() = r;
-        }
-
-        for (const auto& tx : txs_to_process) {
-            *block.add_txs() = tx;
-            // generate outgoing receipt if cross-shard
-            if (tx.receiver_shard() != FLAGS_group) {
-                Receipt* r = block.add_outgoing_receipts();
-                r->set_tx_id(tx.tx_id());
-                r->set_sender(tx.sender());
-                r->set_receiver(tx.receiver());
-                r->set_amount(tx.amount());
-                r->set_from_shard(FLAGS_group);
-                r->set_to_shard(tx.receiver_shard());
-                r->set_status(true);
-            }
-        }
+        for (const auto& tx : txs_to_process) *block.add_txs() = tx;
+        for (const auto& req : prepares_to_process) *block.add_prepares() = req;
+        for (const auto& req : commits_to_process) *block.add_commits() = req;
+        for (const auto& req : aborts_to_process) *block.add_aborts() = req;
 
         block.mutable_header()->set_height(_block_height.load() + 1);
         block.mutable_header()->set_timestamp(butil::gettimeofday_us());
@@ -417,7 +574,7 @@ private:
         
         void Run() {
             if (status().ok()) {
-                _fsm->post_commit_actions(_block);
+                // _fsm->post_commit_actions(_block); // No post-commit actions needed for 2PC in this simplified version
             } else {
                 LOG(WARNING) << "Block commit failed: " << status();
                 _fsm->on_block_commit_failed(_block);
@@ -429,100 +586,14 @@ private:
         Block _block;
     };
 
-    struct SendReceiptArgs {
-        BlockchainStateMachine* fsm;
-        std::string target_shard;
-        PushReceiptRequest req;
-    };
-
-    static void* send_receipts_thread(void* arg) {
-        SendReceiptArgs* args = (SendReceiptArgs*)arg;
-        args->fsm->send_receipts_with_retry(args->target_shard, args->req);
-        delete args;
-        return NULL;
-    }
-
-    void post_commit_actions(const Block& block) {
-        LOG(INFO) << "Post commit actions. Outgoing receipts: " << block.outgoing_receipts_size();
-        //group receipts by target shard
-        std::map<std::string, PushReceiptRequest> requests;
-        for (const auto& r : block.outgoing_receipts()) {
-            *requests[r.to_shard()].add_receipts() = r;
-        }
-
-        for (auto& kv : requests) {
-            std::string target_shard = kv.first;
-            LOG(INFO) << "Sending receipts to shard: " << target_shard;
-            PushReceiptRequest& req = kv.second;
-            req.set_source_block_height(block.header().height());
-            req.set_source_shard(FLAGS_group);
-            
-            SendReceiptArgs* args = new SendReceiptArgs{this, target_shard, req};
-            bthread_t tid;
-            //send receipts in background thread with retry logic
-            if (bthread_start_background(&tid, NULL, send_receipts_thread, args) != 0) {
-                LOG(ERROR) << "Fail to start send_receipts_thread";
-                delete args;
-            }
-        }
-    }
-
-    void send_receipts_with_retry(std::string target_shard, PushReceiptRequest req) {
-        while (true) {
-            braft::PeerId leader;
-            if (braft::rtb::select_leader(target_shard, &leader) != 0) {
-                LOG(WARNING) << "Could not find leader for shard " << target_shard << ", refreshing...";
-                braft::rtb::update_configuration(target_shard, FLAGS_peer_conf);
-                braft::rtb::refresh_leader(target_shard, 1000);
-                bthread_usleep(1000000);
-                continue;
-            }
-            
-            brpc::Channel channel;
-            if (channel.Init(leader.addr, NULL) != 0) {
-                LOG(ERROR) << "Fail to init channel to " << leader;
-                bthread_usleep(1000000);
-                continue;
-            }
-            
-            transaction::BlockchainService_Stub stub(&channel);
-            brpc::Controller cntl;
-            // Set timeout for RPC
-            cntl.set_timeout_ms(2000);
-            transaction::PushReceiptResponse response;
-            stub.PushReceipts(&cntl, &req, &response, NULL);
-            
-            if (!cntl.Failed()) {
-                // in case of not leader(re-selected), response.success() will be false
-                if (response.success()) {
-                    LOG(INFO) << "Successfully pushed receipts to " << target_shard << " (Leader: " << leader << ")";
-                    break;
-                } else {
-                    LOG(WARNING) << "PushReceipts returned success=false from " << leader << " (Not Leader?)";
-                    braft::rtb::refresh_leader(target_shard, 1000);
-                    bthread_usleep(1000000);
-                }
-            } else {
-                LOG(WARNING) << "Failed to push receipts to " << target_shard << " (Leader: " << leader << "): " << cntl.ErrorText();
-                bthread_usleep(1000000);
-            }
-        }
-    }
-
     void on_block_commit_failed(const Block& block) {
-        LOG(WARNING) << "Block commit failed for height " << block.header().height() << ". Re-adding " 
-                     << block.txs_size() << " txs and " << block.incoming_receipts_size() << " receipts to pool.";
+        LOG(WARNING) << "Block commit failed for height " << block.header().height() << ". Re-adding items to pool.";
         
         std::unique_lock<std::mutex> lock(_pool_mutex);
-        // Re-add transactions to the front (preserve order)
-        for (auto it = block.txs().rbegin(); it != block.txs().rend(); ++it) {
-            _mempool.push_front(*it);
-        }
-        
-        // Re-add receipts
-        for (auto it = block.incoming_receipts().rbegin(); it != block.incoming_receipts().rend(); ++it) {
-            _incoming_receipt_pool.push_front(*it);
-        }
+        for (auto it = block.txs().rbegin(); it != block.txs().rend(); ++it) _mempool.push_front(*it);
+        for (auto it = block.prepares().rbegin(); it != block.prepares().rend(); ++it) _prepare_pool.push_front(*it);
+        for (auto it = block.commits().rbegin(); it != block.commits().rend(); ++it) _commit_pool.push_front(*it);
+        for (auto it = block.aborts().rbegin(); it != block.aborts().rend(); ++it) _abort_pool.push_front(*it);
     }
 
     private:
@@ -551,10 +622,13 @@ private:
 
     std::mutex _mutex;
     std::map<std::string, AccountState> _accounts;
+    std::map<std::string, Transaction> _pending_2pc_txs; // For Participant
 
     std::mutex _pool_mutex;
     std::deque<Transaction> _mempool;
-    std::deque<Receipt> _incoming_receipt_pool;
+    std::deque<PrepareRequest> _prepare_pool;
+    std::deque<CommitRequest> _commit_pool;
+    std::deque<AbortRequest> _abort_pool;
 
     ErasureCoder* _ec;
     std::vector<braft::PeerId> _all_peers;
@@ -570,14 +644,15 @@ public:
                   const SubmitTxRequest* request,
                   SubmitTxResponse* response,
                   google::protobuf::Closure* done) {
+        // THIS_IS_A_SYNTAX_ERROR;
         brpc::ClosureGuard done_guard(done);
+        LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
         if (!_fsm->is_leader()) {
             response->set_success(false);
             response->set_message("Not leader");
             return;
         }
         
-        // Validate Nonce
         auto state = _fsm->get_account_state(request->tx().sender());
         if (request->tx().nonce() != state.nonce) {
             response->set_success(false);
@@ -589,20 +664,43 @@ public:
         response->set_success(true);
     }
 
-    void PushReceipts(google::protobuf::RpcController* controller,
-                      const PushReceiptRequest* request,
-                      PushReceiptResponse* response,
-                      google::protobuf::Closure* done) {
+    void Prepare(google::protobuf::RpcController* controller,
+                 const PrepareRequest* request,
+                 PrepareResponse* response,
+                 google::protobuf::Closure* done) {
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->is_leader()) {
-            response->set_success(false);
+            response->set_vote(false);
             response->set_message("Not leader");
             return;
         }
-        for (const auto& r : request->receipts()) {
-            _fsm->add_incoming_receipt(r);
+        _fsm->add_prepare_request(*request);
+        response->set_vote(true); // Vote YES by default if leader accepts it
+    }
+
+    void Commit(google::protobuf::RpcController* controller,
+                const CommitRequest* request,
+                CommitResponse* response,
+                google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        if (!_fsm->is_leader()) {
+            response->set_success(false);
+            return;
         }
-        LOG(INFO) << "Received " << request->receipts_size() << " receipts from " << request->source_shard();
+        _fsm->add_commit_request(*request);
+        response->set_success(true);
+    }
+
+    void Abort(google::protobuf::RpcController* controller,
+               const AbortRequest* request,
+               AbortResponse* response,
+               google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        if (!_fsm->is_leader()) {
+            response->set_success(false);
+            return;
+        }
+        _fsm->add_abort_request(*request);
         response->set_success(true);
     }
     
@@ -612,6 +710,7 @@ public:
                       google::protobuf::Closure* done) {
         brpc::ClosureGuard done_guard(done);
         auto state = _fsm->get_account_state(request->account());
+        LOG(INFO) << "QueryAccount " << request->account() << " returning balance " << state.balance;
         response->set_balance(state.balance);
         response->set_nonce(state.nonce);
     }

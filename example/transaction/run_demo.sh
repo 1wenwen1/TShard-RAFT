@@ -26,7 +26,7 @@ ${BUILD_DIR}/transaction_client -conf="${SHARD1_CONF}" -group="Shard1" -sender="
 
 echo "Waiting for cross-shard receipt processing..."
 # Poll for balance update instead of fixed sleep
-MAX_RETRIES=20
+MAX_RETRIES=100
 for i in $(seq 1 $MAX_RETRIES); do
     BALANCE_OUTPUT=$(${BUILD_DIR}/transaction_client -conf="${SHARD2_CONF}" -group="Shard2" -query -account="B")
     BALANCE=$(echo "$BALANCE_OUTPUT" | grep -oP 'Balance: \K\d+')

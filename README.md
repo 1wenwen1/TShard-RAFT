@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 [![Build Status](https://travis-ci.org/baidu/braft.svg?branch=master)](https://travis-ci.org/baidu/braft)
 
 ---
@@ -51,3 +52,6 @@ It's widely used inside Baidu to build highly-available systems, such as:
 # Discussion
 
 * Add Weixin id ***zhengpf__87*** or ***xiongk_2049*** with a verification message '**braft**', then you will be invited into the discussion group. 
+=======
+# TShard-RAFT
+>>>>>>> origin/main

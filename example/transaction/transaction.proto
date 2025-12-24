@@ -38,13 +38,41 @@ message Receipt {
     required bool status = 7; // true for success
 }
 
+// --- 2PC Messages ---
+
+message PrepareRequest {
+    required string tx_id = 1;
+    required Transaction tx = 2;
+    required string coordinator_shard = 3;
+}
+
+message PrepareResponse {
+    required bool vote = 1; // true = YES, false = NO
+    optional string message = 2;
+}
+
+message CommitRequest {
+    required string tx_id = 1;
+}
+
+message CommitResponse {
+    required bool success = 1;
+}
+
+message AbortRequest {
+    required string tx_id = 1;
+}
+
+message AbortResponse {
+    required bool success = 1;
+}
+
 message Block {
     required BlockHeader header = 1;
     repeated Transaction txs = 2;
-    // Receipts generated in this block (for cross-shard)
-    repeated Receipt outgoing_receipts = 3; 
-    // Incoming receipts processed in this block
-    repeated Receipt incoming_receipts = 4;
+    repeated PrepareRequest prepares = 3;
+    repeated CommitRequest commits = 4;
+    repeated AbortRequest aborts = 5;
 }
 
 // --- RPC Messages ---
@@ -54,20 +82,6 @@ message SubmitTxRequest {
 }
 
 message SubmitTxResponse {
-    required bool success = 1;
-    optional string message = 2;
-}
-
-// For cross-shard communication
-message PushReceiptRequest {
-    repeated Receipt receipts = 1;
-    // Proof that these receipts are in a finalized block of the sender shard
-    optional bytes merkle_proof = 2; 
-    required int64 source_block_height = 3;
-    required string source_shard = 4;
-}
-
-message PushReceiptResponse {
     required bool success = 1;
     optional string message = 2;
 }
@@ -109,9 +123,6 @@ message GetChunkResponse {
 service BlockchainService {
     // Client submits transaction
     rpc SubmitTx(SubmitTxRequest) returns (SubmitTxResponse);
-    
-    // Other shards push receipts to this shard
-    rpc PushReceipts(PushReceiptRequest) returns (PushReceiptResponse);
 
     // Query account state
     rpc QueryAccount(AccountQueryRequest) returns (AccountQueryResponse);
@@ -119,4 +130,9 @@ service BlockchainService {
     // EC Storage
     rpc StoreChunk(StoreChunkRequest) returns (StoreChunkResponse);
     rpc GetChunk(GetChunkRequest) returns (GetChunkResponse);
+    
+    // 2PC Protocol
+    rpc Prepare(PrepareRequest) returns (PrepareResponse);
+    rpc Commit(CommitRequest) returns (CommitResponse);
+    rpc Abort(AbortRequest) returns (AbortResponse);
 }
