@@ -36,6 +36,7 @@ set(BRAFT_LIB "${BRAFT_PATH}/lib/libbraft.a")
 #     NO_DEFAULT_PATH
 #     REQUIRED)
 
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 include_directories(${BRAFT_PATH}/include)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../isa-l)
 

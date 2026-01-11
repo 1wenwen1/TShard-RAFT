@@ -23,6 +23,7 @@
 #include <butil/atomic_ref_count.h>
 #include <butil/memory/ref_counted.h>
 #include <butil/iobuf.h>
+#include <butil/macros.h>
 #include <bthread/execution_queue.h>
 #include <brpc/server.h>
 #include "braft/raft.h"
@@ -36,6 +37,9 @@
 #include "braft/closure_queue.h"
 #include "braft/configuration_manager.h"
 #include "braft/repeated_timer_task.h"
+#include "braft/ec_manager.h"
+#include "braft/transaction_coordinator.h"
+#include "braft/block_producer.h"
 
 namespace braft {
 
@@ -44,8 +48,18 @@ class RaftMetaStorage;
 class SnapshotStorage;
 class SnapshotExecutor;
 class StopTransferArg;
+class StoreChunkRequest;
+class StoreChunkResponse;
+class GetChunkRequest;
+class GetChunkResponse;
+class PrepareRequest;
+class PrepareResponse;
+class CommitRequest;
+class CommitResponse;
+class AbortRequest;
+class AbortResponse;
 
-class NodeImpl;
+class BAIDU_CACHELINE_ALIGNMENT NodeImpl;
 class NodeTimer : public RepeatedTimerTask {
 public:
     NodeTimer() : _node(NULL) {}
@@ -187,6 +201,17 @@ public:
                                     const TimeoutNowRequest* request,
                                     TimeoutNowResponse* response,
                                     google::protobuf::Closure* done);
+
+    void handle_store_chunk_request(brpc::Controller* controller, const StoreChunkRequest* request, StoreChunkResponse* response, google::protobuf::Closure* done);
+    void handle_get_chunk_request(brpc::Controller* controller, const GetChunkRequest* request, GetChunkResponse* response, google::protobuf::Closure* done);
+    void handle_prepare_request(brpc::Controller* controller, const PrepareRequest* request, PrepareResponse* response, google::protobuf::Closure* done);
+    void handle_commit_request(brpc::Controller* controller, const CommitRequest* request, CommitResponse* response, google::protobuf::Closure* done);
+    void handle_abort_request(brpc::Controller* controller, const AbortRequest* request, AbortResponse* response, google::protobuf::Closure* done);
+
+    ECManager* ec_manager() { return _ec_manager; }
+    TransactionCoordinator* transaction_coordinator() { return _tx_coordinator; }
+    BlockProducer* block_producer() { return _block_producer; }
+
     // timer func
     void handle_election_timeout();
     void handle_vote_timeout();
@@ -536,6 +561,9 @@ private:
     bthread::ExecutionQueue<LogEntryAndClosure>::scoped_ptr_t _apply_queue;
     AppendEntriesCache* _append_entries_cache;
     int64_t _append_entries_cache_version;
+    ECManager* _ec_manager;
+    TransactionCoordinator* _tx_coordinator;
+    BlockProducer* _block_producer;
 
     // for readonly mode
     bool _node_readonly;

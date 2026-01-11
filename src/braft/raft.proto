@@ -91,6 +91,68 @@ message TimeoutNowResponse {
     required bool success = 2;
 }
 
+
+message StoreChunkRequest {
+    required string group_id = 10;
+    required string peer_id = 11;
+    required int64 block_height = 1;
+    required int32 chunk_index = 2;
+    required bytes chunk_data = 3;
+    optional string source_shard = 4;
+};
+
+message StoreChunkResponse {
+    required bool success = 1;
+    optional string message = 2;
+};
+
+message GetChunkRequest {
+    required string group_id = 10;
+    required string peer_id = 11;
+    required int64 block_height = 1;
+    required int32 chunk_index = 2;
+};
+
+message GetChunkResponse {
+    required bool success = 1;
+    optional bytes chunk_data = 2;
+    optional string message = 3;
+};
+
+message PrepareRequest {
+    required string group_id = 10;
+    required string peer_id = 11;
+    required string tx_id = 1;
+    required bytes tx_data = 2;
+    required string coordinator_shard = 3;
+};
+
+message PrepareResponse {
+    required bool vote = 1;
+    optional string message = 2;
+};
+
+message CommitRequest {
+    required string group_id = 10;
+    required string peer_id = 11;
+    required string tx_id = 1;
+};
+
+message CommitResponse {
+    required bool success = 1;
+    optional string message = 2;
+};
+
+message AbortRequest {
+    required string group_id = 10;
+    required string peer_id = 11;
+    required string tx_id = 1;
+};
+
+message AbortResponse {
+    required bool success = 1;
+    optional string message = 2;
+};
 service RaftService {
     rpc pre_vote(RequestVoteRequest) returns (RequestVoteResponse);
 
@@ -101,5 +163,12 @@ service RaftService {
     rpc install_snapshot(InstallSnapshotRequest) returns (InstallSnapshotResponse);
 
     rpc timeout_now(TimeoutNowRequest) returns (TimeoutNowResponse);
+    rpc store_chunk(StoreChunkRequest) returns (StoreChunkResponse);
+    rpc get_chunk(GetChunkRequest) returns (GetChunkResponse);
+    
+    rpc prepare(PrepareRequest) returns (PrepareResponse);
+    rpc commit(CommitRequest) returns (CommitResponse);
+    rpc abort(AbortRequest) returns (AbortResponse);
+
 };
 

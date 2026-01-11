@@ -50,6 +50,12 @@ public:
                      const ::braft::TimeoutNowRequest* request,
                      ::braft::TimeoutNowResponse* response,
                      ::google::protobuf::Closure* done);
+    // Extra APIs for EC, 2pc
+    void store_chunk(google::protobuf::RpcController* controller, const StoreChunkRequest* request, StoreChunkResponse* response, google::protobuf::Closure* done);
+    void get_chunk(google::protobuf::RpcController* controller, const GetChunkRequest* request, GetChunkResponse* response, google::protobuf::Closure* done);
+    void prepare(google::protobuf::RpcController* controller, const PrepareRequest* request, PrepareResponse* response, google::protobuf::Closure* done);
+    void commit(google::protobuf::RpcController* controller, const CommitRequest* request, CommitResponse* response, google::protobuf::Closure* done);
+    void abort(google::protobuf::RpcController* controller, const AbortRequest* request, AbortResponse* response, google::protobuf::Closure* done);
 private:
     butil::EndPoint _addr;
 };

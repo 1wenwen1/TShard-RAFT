@@ -24,7 +24,10 @@
 #include "braft/errno.pb.h"
 #include "braft/util.h"
 #include "braft/raft.h"
+#include "braft/raft.pb.h"
 #include "braft/node.h"
+#include "braft/ec_manager.h"
+#include "braft/transaction_coordinator.h"
 #include "braft/log.h"
 #include "braft/raft_meta.h"
 #include "braft/snapshot.h"
@@ -159,6 +162,9 @@ NodeImpl::NodeImpl(const GroupId& group_id, const PeerId& peer_id)
     , _waking_candidate(0)
     , _append_entries_cache(NULL)
     , _append_entries_cache_version(0)
+    , _ec_manager(new ECManager(2, 1))
+    , _tx_coordinator(new TransactionCoordinator())
+    , _block_producer(new BlockProducer()) // [新增]
     , _node_readonly(false)
     , _majority_nodes_readonly(false)
     , _shard_id(-1) {
@@ -186,6 +192,9 @@ NodeImpl::NodeImpl()
     , _waking_candidate(0)
     , _append_entries_cache(NULL)
     , _append_entries_cache_version(0)
+    , _ec_manager(new ECManager(2, 1))
+    , _tx_coordinator(new TransactionCoordinator())
+    , _block_producer(new BlockProducer()) // [新增]
     , _node_readonly(false)
     , _majority_nodes_readonly(false)
     , _shard_id(-1) {
@@ -493,6 +502,13 @@ int NodeImpl::bootstrap(const BootstrapOptions& options) {
 
 int NodeImpl::init(const NodeOptions& options) {
     _options = options;
+    if (options.ec_k != -1 && options.ec_m != -1) {
+        delete _ec_manager;
+        _ec_manager = new ECManager(options.ec_k, options.ec_m);
+    }
+    _ec_manager->init(this);
+    _block_producer->init(this, options.block_interval_ms); // [新增]
+    _tx_coordinator->init(this);
     _shard_id = options.shard_id;
 
     // check _server_id
@@ -2934,6 +2950,9 @@ bool NodeImpl::handle_out_of_order_append_entries(brpc::Controller* cntl,
     bool rc = _append_entries_cache->store(rpc);
     if (!rc && _append_entries_cache->empty()) {
         delete _append_entries_cache;
+    delete _ec_manager;
+    delete _tx_coordinator;
+    delete _block_producer;
         _append_entries_cache = NULL;
     }
     return rc;
@@ -2946,6 +2965,9 @@ void NodeImpl::check_append_entries_cache(int64_t local_last_index) {
     _append_entries_cache->process_runable_rpcs(local_last_index);
     if (_append_entries_cache->empty()) {
         delete _append_entries_cache;
+    delete _ec_manager;
+    delete _tx_coordinator;
+    delete _block_producer;
         _append_entries_cache = NULL;
     }
 }
@@ -2956,6 +2978,9 @@ void NodeImpl::clear_append_entries_cache() {
     }
     _append_entries_cache->clear();
     delete _append_entries_cache;
+    delete _ec_manager;
+    delete _tx_coordinator;
+    delete _block_producer;
     _append_entries_cache = NULL;
 }
 
@@ -3693,4 +3718,71 @@ void SnapshotTimer::run() {
     _node->handle_snapshot_timeout();
 }
 
-}  //  namespace braft
+// Instantiate ec_manager for each node, store and get chunk requests through ec_manager
+void NodeImpl::handle_store_chunk_request(brpc::Controller* controller, const braft::StoreChunkRequest* request, braft::StoreChunkResponse* response, google::protobuf::Closure* done) {
+    brpc::ClosureGuard done_guard(done);
+    _ec_manager->store_chunk(request->block_height(), request->chunk_index(), request->chunk_data());
+    response->set_success(true);
+}
+
+// get chunk stored in ec_manager by block height and chunk index
+void NodeImpl::handle_get_chunk_request(brpc::Controller* controller, const braft::GetChunkRequest* request, braft::GetChunkResponse* response, google::protobuf::Closure* done) {
+    brpc::ClosureGuard done_guard(done);
+    std::string data = _ec_manager->get_chunk(request->block_height(), request->chunk_index());
+    if (!data.empty()) {
+        response->set_success(true);
+        response->set_chunk_data(data);
+    } else {
+        response->set_success(false);
+        response->set_message("Chunk not found");
+    }
+}
+
+// handle prepare request from transaction coordinator
+void NodeImpl::handle_prepare_request(brpc::Controller* controller, const braft::PrepareRequest* request, braft::PrepareResponse* response, google::protobuf::Closure* done) {
+    brpc::ClosureGuard done_guard(done);
+    if (!is_leader()) {
+        response->set_vote(false);
+        response->set_message("Not leader");
+        return;
+    }
+    _options.fsm->on_prepare(*request, response, done_guard.release());
+    return;
+}
+
+// handle commit request from transaction coordinator
+void NodeImpl::handle_commit_request(brpc::Controller* controller, const braft::CommitRequest* request, braft::CommitResponse* response, google::protobuf::Closure* done) {
+    brpc::ClosureGuard done_guard(done);
+    if (!is_leader()) {
+        response->set_success(false);
+        return;
+    }
+    _options.fsm->on_commit(*request, response, done_guard.release());
+    return;
+}
+
+// handle abort request from transaction coordinator
+void NodeImpl::handle_abort_request(brpc::Controller* controller, const braft::AbortRequest* request, braft::AbortResponse* response, google::protobuf::Closure* done) {
+    brpc::ClosureGuard done_guard(done);
+    if (!is_leader()) {
+        response->set_success(false);
+        return;
+    }
+    _options.fsm->on_abort(*request, response, done_guard.release());
+    return;
+}
+} // namespace braft
+
+// Expose ec_manager， transaction_coordinator and block_producer interfaces in Node
+namespace braft {
+ECManager* Node::ec_manager() {
+    return _impl->ec_manager();
+}
+TransactionCoordinator* Node::transaction_coordinator() {
+    return _impl->transaction_coordinator();
+}
+
+BlockProducer* Node::block_producer() {
+    return _impl->block_producer();
+}
+}

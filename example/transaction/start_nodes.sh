@@ -4,7 +4,7 @@
 killall -9 transaction_server
 
 # Build path
-BUILD_DIR=$(pwd)/build
+BUILD_DIR=$(pwd)
 
 # Clean previous run
 rm -rf runtime
@@ -12,6 +12,11 @@ rm -rf runtime
 # Create directories
 mkdir -p runtime
 cd runtime
+
+# Shard Configurations
+SHARD1_CONF="127.0.0.1:8100:0,127.0.0.1:8101:0,127.0.0.1:8102:0"
+SHARD2_CONF="127.0.0.1:8200:0,127.0.0.1:8201:0,127.0.0.1:8202:0"
+ALL_CONF="Shard1:${SHARD1_CONF};Shard2:${SHARD2_CONF}"
 
 # Function to start a node
 start_node() {
@@ -29,17 +34,13 @@ start_node() {
         -port=${port} \
         -conf="${conf}" \
         -peer_conf="${peer_conf}" \
+        -all_conf="${ALL_CONF}" \
         -data_path=./data \
         -group=${shard} \
         > log.txt 2>&1 &
         
     cd ..
 }
-
-# Shard 1 Configuration
-SHARD1_CONF="127.0.0.1:8100:0,127.0.0.1:8101:0,127.0.0.1:8102:0"
-# Shard 2 Configuration
-SHARD2_CONF="127.0.0.1:8200:0,127.0.0.1:8201:0,127.0.0.1:8202:0"
 
 start_node "Shard1" 1 8100 "${SHARD1_CONF}" "${SHARD2_CONF}"
 start_node "Shard1" 2 8101 "${SHARD1_CONF}" "${SHARD2_CONF}"

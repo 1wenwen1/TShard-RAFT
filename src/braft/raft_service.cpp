@@ -166,4 +166,110 @@ void RaftServiceImpl::timeout_now(::google::protobuf::RpcController* controller,
     node->handle_timeout_now_request(cntl, request, response, done);
 }
 
+// Implementation of EC store RPC
+// In raft service basically just extract the node and forward the request
+void RaftServiceImpl::store_chunk(google::protobuf::RpcController* cntl_base,
+                                  const StoreChunkRequest* request,
+                                  StoreChunkResponse* response,
+                                  google::protobuf::Closure* done) {
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    PeerId peer_id;
+    if (0 != peer_id.parse(request->peer_id())) {
+        cntl->SetFailed(EINVAL, "peer_id invalid");
+        done->Run();
+        return;
+    }
+    scoped_refptr<NodeImpl> node_ptr = global_node_manager->get(request->group_id(), peer_id);
+    NodeImpl* node = node_ptr.get();
+    if (!node) {
+        cntl->SetFailed(ENOENT, "peer_id not exist");
+        done->Run();
+        return;
+    }
+    node->handle_store_chunk_request(cntl, request, response, done);
 }
+
+void RaftServiceImpl::get_chunk(google::protobuf::RpcController* cntl_base,
+                                const GetChunkRequest* request,
+                                GetChunkResponse* response,
+                                google::protobuf::Closure* done) {
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    PeerId peer_id;
+    if (0 != peer_id.parse(request->peer_id())) {
+        cntl->SetFailed(EINVAL, "peer_id invalid");
+        done->Run();
+        return;
+    }
+    scoped_refptr<NodeImpl> node_ptr = global_node_manager->get(request->group_id(), peer_id);
+    NodeImpl* node = node_ptr.get();
+    if (!node) {
+        cntl->SetFailed(ENOENT, "peer_id not exist");
+        done->Run();
+        return;
+    }
+    node->handle_get_chunk_request(cntl, request, response, done);
+}
+
+void RaftServiceImpl::prepare(google::protobuf::RpcController* cntl_base,
+                              const PrepareRequest* request,
+                              PrepareResponse* response,
+                              google::protobuf::Closure* done) {
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    PeerId peer_id;
+    if (0 != peer_id.parse(request->peer_id())) {
+        cntl->SetFailed(EINVAL, "peer_id invalid");
+        done->Run();
+        return;
+    }
+    scoped_refptr<NodeImpl> node_ptr = global_node_manager->get(request->group_id(), peer_id);
+    NodeImpl* node = node_ptr.get();
+    if (!node) {
+        cntl->SetFailed(ENOENT, "peer_id not exist");
+        done->Run();
+        return;
+    }
+    node->handle_prepare_request(cntl, request, response, done);
+}
+
+void RaftServiceImpl::commit(google::protobuf::RpcController* cntl_base,
+                             const CommitRequest* request,
+                             CommitResponse* response,
+                             google::protobuf::Closure* done) {
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    PeerId peer_id;
+    if (0 != peer_id.parse(request->peer_id())) {
+        cntl->SetFailed(EINVAL, "peer_id invalid");
+        done->Run();
+        return;
+    }
+    scoped_refptr<NodeImpl> node_ptr = global_node_manager->get(request->group_id(), peer_id);
+    NodeImpl* node = node_ptr.get();
+    if (!node) {
+        cntl->SetFailed(ENOENT, "peer_id not exist");
+        done->Run();
+        return;
+    }
+    node->handle_commit_request(cntl, request, response, done);
+}
+
+void RaftServiceImpl::abort(google::protobuf::RpcController* cntl_base,
+                            const AbortRequest* request,
+                            AbortResponse* response,
+                            google::protobuf::Closure* done) {
+    brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    PeerId peer_id;
+    if (0 != peer_id.parse(request->peer_id())) {
+        cntl->SetFailed(EINVAL, "peer_id invalid");
+        done->Run();
+        return;
+    }
+    scoped_refptr<NodeImpl> node_ptr = global_node_manager->get(request->group_id(), peer_id);
+    NodeImpl* node = node_ptr.get();
+    if (!node) {
+        cntl->SetFailed(ENOENT, "peer_id not exist");
+        done->Run();
+        return;
+    }
+    node->handle_abort_request(cntl, request, response, done);
+}
+} // namespace braft

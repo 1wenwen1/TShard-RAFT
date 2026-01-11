@@ -1,0 +1,11 @@
+        transaction::Transaction tx;
+        if (tx.ParseFromString(request.tx_data())) {
+            *app_req.mutable_tx() = tx;
+            add_prepare_request(app_req);
+            response->set_vote(true);
+        } else {
+            response->set_vote(false);
+            response->set_message("Failed to parse transaction data");
+        }
+    }
+

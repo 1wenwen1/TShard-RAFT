@@ -75,6 +75,7 @@ include_directories(
     ${BRPC_INCLUDE_PATH}
     ${LEVELDB_INCLUDE_PATH}
     ${THRIFT_INCLUDE_PATH}  # 添加 Thrift 头文件路径
+    ${PROJECT_SOURCE_DIR}/../isa-l/include
 )
 
 # ==========================================================
@@ -92,6 +93,7 @@ set(DYNAMIC_LIB
     OpenSSL::Crypto
     dl
     z
+    isal
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

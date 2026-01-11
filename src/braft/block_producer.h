@@ -1,0 +1,79 @@
+#ifndef BRAFT_BLOCK_PRODUCER_H
+#define BRAFT_BLOCK_PRODUCER_H
+
+#include <string>
+#include <vector>
+#include <deque>
+#include <mutex>
+#include <functional>
+#include <bthread/bthread.h>
+#include "braft/raft.pb.h"
+#include "braft/configuration.h"
+
+namespace braft {
+
+class NodeImpl;
+
+// block definition
+struct ProducedBlock {
+    std::string data;
+    int64_t height;
+};
+
+// block factory function type
+// used to generate blocks from txs and 2pc requests
+typedef std::function<ProducedBlock(
+    const std::vector<std::string>& txs,
+    const std::vector<std::string>& prepares,
+    const std::vector<std::string>& commits,
+    const std::vector<std::string>& aborts
+)> BlockFactory;
+
+class BlockProducer {
+public:
+    BlockProducer();
+    virtual ~BlockProducer();
+
+    void init(NodeImpl* node, int block_interval_ms);
+    //start/stop block producer thread
+    void start();
+    void stop();
+
+    // set block factory
+    void set_block_factory(BlockFactory factory);
+
+    void add_tx(const std::string& tx_data);
+    void add_prepare(const std::string& req_data);
+    void add_commit(const std::string& req_data);
+    void add_abort(const std::string& req_data);
+
+    static void* block_producer_thread(void* arg);
+    void produce_block();
+
+    // retry when failed to append block
+    void readd_items(
+        const std::vector<std::string>& txs,
+        const std::vector<std::string>& prepares,
+        const std::vector<std::string>& commits,
+        const std::vector<std::string>& aborts
+    );
+
+private:
+    NodeImpl* _node;
+    int _block_interval_ms;
+    bool _running;
+    bthread_t _tid;
+    std::mutex _pool_mutex;
+    // data pools
+    std::deque<std::string> _mempool;
+    std::deque<std::string> _prepare_pool;
+    std::deque<std::string> _commit_pool;
+    std::deque<std::string> _abort_pool;
+    
+    // block factory
+    BlockFactory _factory;
+};
+
+} // namespace braft
+
+#endif // BRAFT_BLOCK_PRODUCER_H

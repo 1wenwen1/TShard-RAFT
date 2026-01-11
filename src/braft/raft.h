@@ -29,6 +29,7 @@
 #include "braft/configuration.h"
 #include "braft/enum.pb.h"
 #include "braft/errno.pb.h"
+#include "braft/raft.pb.h"
 
 template <typename T> class scoped_refptr;
 
@@ -55,6 +56,15 @@ public:
     butil::Status& status() { return _st; }
     const butil::Status& status() const { return _st; }
     
+    // Get ECManager
+    class ECManager* ec_manager();
+
+    // Get TransactionCoordinator
+    class TransactionCoordinator* transaction_coordinator();
+
+    // [新增] Get BlockProducer
+    class BlockProducer* block_producer();
+
 private:
     butil::Status _st;
 };
@@ -74,6 +84,15 @@ public:
         _st = rhs._st;
         return *this;
     }
+    // Get ECManager
+    class ECManager* ec_manager();
+
+    // Get TransactionCoordinator
+    class TransactionCoordinator* transaction_coordinator();
+
+    // [新增] Get BlockProducer
+    class BlockProducer* block_producer();
+
 private:
     // Intentionally copyable
     ErrorType _type;
@@ -178,6 +197,15 @@ public:
     // If |st| is not NULL, it should describe the detail of the error.
     void set_error_and_rollback(size_t ntail = 1, const butil::Status* st = NULL);
 
+    // Get ECManager
+    class ECManager* ec_manager();
+
+    // Get TransactionCoordinator
+    class TransactionCoordinator* transaction_coordinator();
+
+    // [新增] Get BlockProducer
+    class BlockProducer* block_producer();
+
 private:
 friend class FSMCaller;
     Iterator(IteratorImpl* impl) : _impl(impl) {}
@@ -209,6 +237,29 @@ public:
     // apply all the the given tasks, we would regard this as a critical error
     // and report a error whose type is ERROR_TYPE_STATE_MACHINE.
     virtual void on_apply(::braft::Iterator& iter) = 0;
+    // called when receive Prepare request
+    // request: Prepare请求内容
+    // response: Prepare响应内容
+    // done: 完成后的回调
+    virtual void on_prepare(const ::braft::PrepareRequest& request, ::braft::PrepareResponse* response, ::google::protobuf::Closure* done) { 
+        if(done) done->Run(); 
+    }
+
+    // called when receive Commit request
+    // request: Commit请求内容
+    // response: Commit响应内容
+    // done: 完成后的回调
+    virtual void on_commit(const ::braft::CommitRequest& request, ::braft::CommitResponse* response, ::google::protobuf::Closure* done) { 
+        if(done) done->Run(); 
+    }
+
+    // called when receive Abort request
+    // request: Abort请求内容
+    // response: Abort响应内容
+    // done: 完成后的回调
+    virtual void on_abort(const ::braft::AbortRequest& request, ::braft::AbortResponse* response, ::google::protobuf::Closure* done) { 
+        if(done) done->Run(); 
+    }
 
     // Invoked once when the raft node was shut down.
     // Default do nothing
@@ -312,6 +363,15 @@ public:
     // return the information about why on_start_following or on_stop_following is called.
     const butil::Status& status() const { return _st; }
         
+    // Get ECManager
+    class ECManager* ec_manager();
+
+    // Get TransactionCoordinator
+    class TransactionCoordinator* transaction_coordinator();
+
+    // [新增] Get BlockProducer
+    class BlockProducer* block_producer();
+
 private:
     PeerId _leader_id;
     int64_t _term;
@@ -342,6 +402,15 @@ public:
         _index = 0;
         _data.clear();
     }
+
+    // Get ECManager
+    class ECManager* ec_manager();
+
+    // Get TransactionCoordinator
+    class TransactionCoordinator* transaction_coordinator();
+
+    // [新增] Get BlockProducer
+    class BlockProducer* block_producer();
 
 private:
     int64_t _index;
@@ -607,6 +676,13 @@ struct NodeOptions {
     // [New] The shard ID this node belongs to.
     // Default: 0
     int shard_id;
+    // [新增] 纠删码参数
+    // 默认值: -1 (禁用)
+    int ec_k;
+    int ec_m;
+    // [新增] 区块生产间隔 (ms)
+    // 默认: 1000
+    int block_interval_ms;
      
     // Construct a default instance
     NodeOptions();
@@ -630,6 +706,9 @@ inline NodeOptions::NodeOptions()
     , snapshot_throttle(NULL)
     , disable_cli(false)
     , shard_id(-1)
+    , ec_k(-1)
+    , ec_m(-1)
+    , block_interval_ms(1000)
 {}
 
 inline int NodeOptions::get_catchup_timeout_ms() {
@@ -794,6 +873,15 @@ public:
     //      - This node is a leader, and the count of writable nodes in the group
     //        is less than the majority.
     bool readonly();
+
+    // Get ECManager
+    class ECManager* ec_manager();
+
+    // Get TransactionCoordinator
+    class TransactionCoordinator* transaction_coordinator();
+
+    // [新增] Get BlockProducer
+    class BlockProducer* block_producer();
 
 private:
     NodeImpl* _impl;

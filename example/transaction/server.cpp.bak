@@ -1,0 +1,535 @@
+#include <gflags/gflags.h>
+#include <butil/logging.h>
+#include <butil/time.h>
+#include <brpc/server.h>
+#include <brpc/channel.h>
+#include <bthread/bthread.h>
+#include <braft/raft.h>
+#include <braft/util.h>
+#include <braft/storage.h>
+#include <braft/route_table.h>
+#include <braft/transaction_coordinator.h>
+#include <braft/ec_manager.h>
+#include "braft/block_producer.h"
+#include "transaction.pb.h"
+#include <openssl/sha.h>
+#include <iomanip>
+#include <deque>
+#include <map>
+#include <fstream>
+#include <vector>
+#include <algorithm>
+
+DEFINE_bool(disable_cli, false, "Disable raft cli service");
+DEFINE_int32(election_timeout_ms, 1000, "Start election in such milliseconds if disconnect with the leader");
+DEFINE_int32(port, 8100, "Listen port of this peer");
+DEFINE_int32(snapshot_interval, 30, "Interval between each snapshot");
+DEFINE_string(conf, "", "Initial configuration of the replication group");
+DEFINE_string(data_path, "./data", "Path of data stored on");
+DEFINE_string(group, "Shard1", "Id of the replication group");
+DEFINE_string(peer_conf, "", "Configuration of the peer shard");
+DEFINE_int32(block_interval_ms, 2000, "Block production interval");
+DEFINE_int32(EC_K, 2, "Erasure Coding K parameter");
+DEFINE_int32(EC_M, 1, "Erasure Coding M parameter");
+
+namespace transaction {
+
+// --- State Machine ---
+class BlockchainStateMachine : public braft::StateMachine {
+public:
+    struct AccountState {
+        int64_t balance;
+        uint64_t nonce;
+    };
+
+    // Initialize with some hard-coded accounts when the blockchain starts for the first time
+    BlockchainStateMachine() 
+        : _node(NULL)
+        , _leader_term(-1)
+        , _block_height(0)
+    {
+        // hard-coded account for every shard
+        // Initial money for testing
+        _accounts["A"].balance = 10000;
+        _accounts["B"].balance = 10000;
+    }
+    
+    virtual ~BlockchainStateMachine() {
+        if (_node) _node->block_producer()->stop();
+    }
+
+    // Initialize the state machine with the Raft node, called in main()
+    void init(braft::Node* node) {
+        _node = node;
+
+        // use the block producer implemented in braft to batch transactions into blocks
+        _node->block_producer()->set_block_factory([this](
+            const std::vector<std::string>& txs_data,
+            const std::vector<std::string>& prepares_data,
+            const std::vector<std::string>& commits_data,
+            const std::vector<std::string>& aborts_data
+        ) -> braft::ProducedBlock {
+            braft::ProducedBlock result;
+            Block block;
+            
+            for (const auto& data : txs_data) {
+                Transaction tx;
+                if (tx.ParseFromString(data)) *block.add_txs() = tx;
+            }
+            for (const auto& data : prepares_data) {
+                PrepareRequest req;
+                if (req.ParseFromString(data)) *block.add_prepares() = req;
+            }
+            for (const auto& data : commits_data) {
+                CommitRequest req;
+                if (req.ParseFromString(data)) *block.add_commits() = req;
+            }
+            for (const auto& data : aborts_data) {
+                AbortRequest req;
+                if (req.ParseFromString(data)) *block.add_aborts() = req;
+            }
+
+            if (block.txs_size() == 0 && block.prepares_size() == 0 && 
+                block.commits_size() == 0 && block.aborts_size() == 0) {
+                return result;
+            }
+
+            // Setting Protobuf metadata for the block
+            block.mutable_header()->set_height(_block_height.load() + 1);
+            block.mutable_header()->set_timestamp(butil::gettimeofday_us());
+            block.mutable_header()->set_tx_root("root"); 
+            block.mutable_header()->set_state_root("root");
+            block.mutable_header()->set_receipt_root("root");
+            block.mutable_header()->set_parent_hash("hash");
+
+            //Adapt to ZeroOutputStream for Protobuf serialization
+            butil::IOBuf data;
+            butil::IOBufAsZeroCopyOutputStream wrapper(&data);
+            if (block.SerializeToZeroCopyStream(&wrapper)) {
+                result.data = data.to_string();
+                result.height = block.header().height();
+            }
+            return result;
+        });
+
+        // start block production thread in background
+        _node->block_producer()->start();
+    }
+
+    // --- Raft StateMachine Impl ---
+    // Called when new log entries are committed
+    // Due to batching, multiple blocks may be applied at once(iter)
+    // Process each block and update the state accordingly
+    void on_apply(braft::Iterator& iter) {
+        for (; iter.valid(); iter.next()) {
+            Block block;
+            butil::IOBufAsZeroCopyInputStream wrapper(iter.data());
+            if (block.ParseFromZeroCopyStream(&wrapper)) {
+                process_block(block);
+            }
+            // braft closure
+            // check Closure* done() in  raft.h for more info
+            if (iter.done()) {
+                iter.done()->Run();
+            }
+        }
+    }
+
+    void on_snapshot_save(braft::SnapshotWriter* writer, braft::Closure* done) {
+        std::string path = writer->get_path() + "/state.bin";
+        std::ofstream out(path);
+        std::unique_lock<std::mutex> lock(_mutex);
+        out << _block_height.load() << std::endl;
+        out << _accounts.size() << std::endl;
+        for (auto& kv : _accounts) {
+            out << kv.first << " " << kv.second.balance << " " << kv.second.nonce << std::endl;
+        }
+        out.close();
+        done->Run();
+    }
+
+    int on_snapshot_load(braft::SnapshotReader* reader) {
+        std::string path = reader->get_path() + "/state.bin";
+        std::ifstream in(path);
+        if (!in) return -1;
+        std::unique_lock<std::mutex> lock(_mutex);
+        int64_t h;
+        in >> h;
+        _block_height.store(h);
+        size_t size;
+        in >> size;
+        _accounts.clear();
+        for (size_t i = 0; i < size; i++) {
+            std::string acc;
+            int64_t bal;
+            uint64_t nonce;
+            in >> acc >> bal >> nonce;
+            _accounts[acc] = {bal, nonce};
+        }
+        return 0;
+    }
+
+    void on_leader_start(int64_t term) {
+        _leader_term.store(term, std::memory_order_release);
+        LOG(INFO) << "Leader start at term " << term;
+    }
+
+    void on_leader_stop(const butil::Status& status) {
+        _leader_term.store(-1, std::memory_order_release);
+        LOG(INFO) << "Leader stop";
+    }
+
+    void on_shutdown() {
+        LOG(INFO) << "This node is down";
+    }
+
+    void on_error(const ::braft::Error& e) {
+        LOG(ERROR) << "Met raft error " << e;
+    }
+
+    void on_configuration_committed(const ::braft::Configuration& conf) {
+        LOG(INFO) << "Configuration committed: " << conf;
+    }
+
+    // --- Logic ---
+    void add_to_mempool(const Transaction& tx) {
+        std::string data;
+        tx.SerializeToString(&data);
+        _node->block_producer()->add_tx(data);
+        LOG(INFO) << "Added tx " << tx.tx_id() << " to mempool.";
+    }
+
+    // 2PC Request Pools
+    void add_prepare_request(const PrepareRequest& req) {
+        std::string data;
+        req.SerializeToString(&data);
+        _node->block_producer()->add_prepare(data);
+    }
+    void add_commit_request(const CommitRequest& req) {
+        std::string data;
+        req.SerializeToString(&data);
+        _node->block_producer()->add_commit(data);
+    }
+    void add_abort_request(const AbortRequest& req) {
+        std::string data;
+        req.SerializeToString(&data);
+        _node->block_producer()->add_abort(data);
+    }
+
+    AccountState get_account_state(const std::string& acc) {
+        std::unique_lock<std::mutex> lock(_mutex);
+        return _accounts[acc];
+    }
+
+    bool is_leader() const { return _leader_term.load(std::memory_order_acquire) > 0; }
+
+private:
+    void process_block(const Block& block) {
+        std::unique_lock<std::mutex> lock(_mutex);
+        _block_height.store(block.header().height());
+        
+        LOG(INFO) << "Processing Block Height: " << _block_height 
+                  << " Txs: " << block.txs_size() 
+                  << " Prepares: " << block.prepares_size()
+                  << " Commits: " << block.commits_size()
+                  << " Aborts: " << block.aborts_size();
+
+        // 1. Process Prepares (Participant)
+        for (const auto& req : block.prepares()) {
+            LOG(INFO) << "  [2PC] Prepare " << req.tx_id() << " from " << req.coordinator_shard();
+            _pending_2pc_txs[req.tx_id()] = req.tx();
+        }
+
+        // 2. Process Commits (Participant)
+        for (const auto& req : block.commits()) {
+            if (_pending_2pc_txs.count(req.tx_id())) {
+                Transaction tx = _pending_2pc_txs[req.tx_id()];
+                _accounts[tx.receiver()].balance += tx.amount();
+                _pending_2pc_txs.erase(req.tx_id());
+                LOG(INFO) << "  [2PC] Commit " << req.tx_id() << ". Credited " << tx.amount() << " to " << tx.receiver()
+                          << ". New Balance: " << _accounts[tx.receiver()].balance;
+            } else {
+                LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
+            }
+        }
+
+        // 3. Process Aborts (Participant)
+        for (const auto& req : block.aborts()) {
+            if (_pending_2pc_txs.count(req.tx_id())) {
+                _pending_2pc_txs.erase(req.tx_id());
+                LOG(INFO) << "  [2PC] Abort " << req.tx_id();
+            }
+        }
+
+        // 4. Process Transactions (Coordinator)
+        for (const auto& tx : block.txs()) {
+            if (tx.nonce() != _accounts[tx.sender()].nonce) {
+                LOG(WARNING) << "  [Tx] Failed: Invalid nonce " << tx.sender();
+                continue;
+            }
+            if (_accounts[tx.sender()].balance < tx.amount()) {
+                LOG(WARNING) << "  [Tx] Failed: Insufficient funds " << tx.sender();
+                continue;
+            }
+            
+            _accounts[tx.sender()].balance -= tx.amount();
+            _accounts[tx.sender()].nonce++;
+
+            if (tx.receiver_shard() == FLAGS_group) {
+                _accounts[tx.receiver()].balance += tx.amount();
+                LOG(INFO) << "  [Tx] Intra-shard transfer " << tx.amount() 
+                          << " from " << tx.sender() << " to " << tx.receiver();
+            } else {
+                LOG(INFO) << "  [Tx] Cross-shard transfer " << tx.amount() 
+                          << " from " << tx.sender() << " to " << tx.receiver() 
+                          << " on shard " << tx.receiver_shard() << ". Starting 2PC.";
+                
+                std::string tx_data;
+                tx.SerializeToString(&tx_data);
+                _node->transaction_coordinator()->start(tx.tx_id(), tx_data, tx.receiver_shard(), FLAGS_peer_conf);
+            }
+        }
+    }
+
+    void on_prepare(const braft::PrepareRequest& request, braft::PrepareResponse* response, google::protobuf::Closure* done) override {
+        brpc::ClosureGuard done_guard(done);
+        if (!is_leader()) {
+            response->set_vote(false);
+            response->set_message("Not leader");
+            return;
+        }
+        transaction::PrepareRequest app_req;
+        app_req.set_tx_id(request.tx_id());
+        app_req.set_coordinator_shard(request.coordinator_shard());
+        transaction::Transaction tx;
+        if (tx.ParseFromString(request.tx_data())) {
+            {
+                std::unique_lock<std::mutex> lock(_mutex);
+                if (_accounts.find(tx.receiver()) == _accounts.end()) {
+                    // might trigger abort if receiver account does not exist
+                    response->set_vote(false);
+                    response->set_message("Receiver account not found");
+                    return;
+                }
+            }
+            *app_req.mutable_tx() = tx;
+            add_prepare_request(app_req);
+            response->set_vote(true);
+        } else {
+            response->set_vote(false);
+            response->set_message("Failed to parse transaction data");
+        }
+    }
+
+    void on_commit(const braft::CommitRequest& request, braft::CommitResponse* response, google::protobuf::Closure* done) override {
+        brpc::ClosureGuard done_guard(done);
+        if (!is_leader()) {
+            response->set_success(false);
+            return;
+        }
+        transaction::CommitRequest app_req;
+        app_req.set_tx_id(request.tx_id());
+        add_commit_request(app_req);
+        response->set_success(true);
+    }
+
+    void on_abort(const braft::AbortRequest& request, braft::AbortResponse* response, google::protobuf::Closure* done) override {
+        brpc::ClosureGuard done_guard(done);
+        if (!is_leader()) {
+            response->set_success(false);
+            return;
+        }
+        transaction::AbortRequest app_req;
+        app_req.set_tx_id(request.tx_id());
+        add_abort_request(app_req);
+        response->set_success(true);
+    }
+
+    friend class BlockchainServiceImpl;
+    private:
+    braft::Node* _node;
+    std::atomic<int64_t> _leader_term;
+    std::atomic<int64_t> _block_height;
+    
+    std::mutex _mutex;
+    std::map<std::string, AccountState> _accounts;
+    std::map<std::string, Transaction> _pending_2pc_txs;
+};
+
+// --- RPC Service Impl ---
+
+class BlockchainServiceImpl : public BlockchainService {
+public:
+    explicit BlockchainServiceImpl(BlockchainStateMachine* fsm) : _fsm(fsm) {}
+
+    void SubmitTx(google::protobuf::RpcController* controller,
+                  const SubmitTxRequest* request,
+                  SubmitTxResponse* response,
+                  google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
+        if (!_fsm->is_leader()) {
+            response->set_success(false);
+            response->set_message("Not leader");
+            return;
+        }
+        
+        // To avoid replay attacks, check nonce
+        // [BUG] This check is not atomic with adding to mempool, may lead to race conditions
+        auto state = _fsm->get_account_state(request->tx().sender());
+        if (request->tx().nonce() != state.nonce) {
+            response->set_success(false);
+            response->set_message("Invalid nonce. Expected: " + std::to_string(state.nonce));
+            return;
+        }
+
+        _fsm->add_to_mempool(request->tx());
+        response->set_success(true);
+    }
+
+    void Prepare(google::protobuf::RpcController* controller,
+                 const PrepareRequest* request,
+                 PrepareResponse* response,
+                 google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        if (!_fsm->is_leader()) {
+            response->set_vote(false);
+            response->set_message("Not leader");
+            return;
+        }
+        _fsm->add_prepare_request(*request);
+        response->set_vote(true);
+    }
+
+    void Commit(google::protobuf::RpcController* controller,
+                const CommitRequest* request,
+                CommitResponse* response,
+                google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        if (!_fsm->is_leader()) {
+            response->set_success(false);
+            return;
+        }
+        _fsm->add_commit_request(*request);
+        response->set_success(true);
+    }
+
+    void Abort(google::protobuf::RpcController* controller,
+               const AbortRequest* request,
+               AbortResponse* response,
+               google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        if (!_fsm->is_leader()) {
+            response->set_success(false);
+            return;
+        }
+        _fsm->add_abort_request(*request);
+        response->set_success(true);
+    }
+    
+    void QueryAccount(google::protobuf::RpcController* controller,
+                      const AccountQueryRequest* request,
+                      AccountQueryResponse* response,
+                      google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        auto state = _fsm->get_account_state(request->account());
+        LOG(INFO) << "QueryAccount " << request->account() << " returning balance " << state.balance;
+        response->set_balance(state.balance);
+        response->set_nonce(state.nonce);
+    }
+
+    void StoreChunk(google::protobuf::RpcController* controller,
+                    const StoreChunkRequest* request,
+                    StoreChunkResponse* response,
+                    google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        _fsm->_node->ec_manager()->store_chunk(request->block_height(), request->chunk_index(), request->chunk_data());
+        response->set_success(true);
+    }
+
+    void GetChunk(google::protobuf::RpcController* controller,
+                  const GetChunkRequest* request,
+                  GetChunkResponse* response,
+                  google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        std::string data = _fsm->_node->ec_manager()->get_chunk(request->block_height(), request->chunk_index());
+        if (!data.empty()) {
+            response->set_success(true);
+            response->set_chunk_data(data);
+        } else {
+            response->set_success(false);
+            response->set_message("Chunk not found");
+        }
+    }
+
+private:
+    BlockchainStateMachine* _fsm;
+};
+
+} // namespace transaction
+
+int main(int argc, char* argv[]) {
+    // Parse gflags
+    google::ParseCommandLineFlags(&argc, &argv, true);
+    // brpc
+    butil::AtExitManager exit_manager;
+    // rpc server
+    brpc::Server server;
+    // state machine
+    transaction::BlockchainStateMachine fsm;
+    // rpc service
+    transaction::BlockchainServiceImpl service(&fsm);
+
+    if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
+        LOG(ERROR) << "Fail to add service";
+        return -1;
+    }
+
+    if (braft::add_service(&server, FLAGS_port) != 0) {
+        LOG(ERROR) << "Fail to add raft service";
+        return -1;
+    }
+
+    if (server.Start(FLAGS_port, NULL) != 0) {
+        LOG(ERROR) << "Fail to start server";
+        return -1;
+    }
+
+    // node configuration
+    braft::NodeOptions node_options;
+    if (node_options.initial_conf.parse_from(FLAGS_conf) != 0) {
+        LOG(ERROR) << "Fail to parse configuration `" << FLAGS_conf << '\'';
+        return -1;
+    }
+    node_options.election_timeout_ms = FLAGS_election_timeout_ms;
+    node_options.fsm = &fsm;
+    node_options.node_owns_fsm = false;
+    node_options.snapshot_interval_s = FLAGS_snapshot_interval;
+    std::string prefix = "local://" + FLAGS_data_path;
+    node_options.log_uri = prefix + "/log";
+    node_options.raft_meta_uri = prefix + "/raft_meta";
+    node_options.snapshot_uri = prefix + "/snapshot";
+    node_options.disable_cli = FLAGS_disable_cli;
+    node_options.ec_k = FLAGS_EC_K;
+    node_options.ec_m = FLAGS_EC_M;
+    node_options.block_interval_ms = FLAGS_block_interval_ms;
+
+    butil::ip_t ip;
+    if (butil::str2ip("127.0.0.1", &ip) != 0) {
+        LOG(ERROR) << "Bad IP";
+        return -1;
+    }
+    braft::Node node(FLAGS_group, braft::PeerId(butil::EndPoint(ip, FLAGS_port)));
+    if (node.init(node_options) != 0) {
+        LOG(ERROR) << "Fail to init raft node";
+        return -1;
+    }
+
+    fsm.init(&node);
+
+    LOG(INFO) << "Blockchain Shard " << FLAGS_group << " started.";
+    server.RunUntilAskedToQuit();
+    node.shutdown(NULL);
+    node.join();
+    return 0;
+}
