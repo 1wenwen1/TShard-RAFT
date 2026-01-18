@@ -128,8 +128,8 @@ friend class NodeImpl;
 };
 
 inline int random_timeout(int timeout_ms) {
-    int32_t delta = std::min(timeout_ms, FLAGS_raft_max_election_delay_ms);
-    return butil::fast_rand_in(timeout_ms, timeout_ms + delta);
+    // int32_t delta = std::min(timeout_ms, FLAGS_raft_max_election_delay_ms);
+    return butil::fast_rand_in(timeout_ms, timeout_ms);
 }
 
 DEFINE_int32(raft_election_heartbeat_factor, 10, "raft election:heartbeat timeout factor");
@@ -1085,11 +1085,46 @@ void NodeImpl::join() {
     Replicator::join(_waking_candidate);
 }
 
+// determine if the current node is the round robin owner for the given term
+bool NodeImpl::is_round_robin_owner(int64_t target_term) {
+    // return true if empty configuration
+    if (_conf.conf.empty()) {
+        return true; 
+    }
+
+    // consistent ordering of peers
+    std::vector<PeerId> peers;
+    _conf.conf.list_peers(&peers);
+    std::sort(peers.begin(), peers.end());
+
+    // Formula: Index = Term % PeerCount
+    size_t owner_index = target_term % peers.size();
+
+    // check if current node is the owner
+    auto it = std::find(peers.begin(), peers.end(), _server_id);
+    if (it == peers.end()) {
+        return false; 
+    }
+
+    size_t my_index = std::distance(peers.begin(), it);
+    return (my_index == owner_index);
+}
+
 void NodeImpl::handle_election_timeout() {
     std::unique_lock<raft_mutex_t> lck(_mutex);
 
     // check state
     if (_state != STATE_FOLLOWER) {
+        return;
+    }
+
+    //calculate next term and check round robin ownership
+    int64_t next_term = _current_term + 1;
+    bool is_my_turn = is_round_robin_owner(next_term);
+
+    //skip election if it's not my turn
+    if (!is_my_turn) {
+        _election_timer.start();
         return;
     }
 
@@ -1108,6 +1143,7 @@ void NodeImpl::handle_election_timeout() {
                                     _leader_id.to_string().c_str());
     reset_leader_id(empty_id, status);
 
+    // if leader log isn't up-to-date, won't elect self as leader
     return pre_vote(&lck, triggered);
     // Don't touch any thing of *this ever after
 }
@@ -3771,6 +3807,7 @@ void NodeImpl::handle_abort_request(brpc::Controller* controller, const braft::A
     _options.fsm->on_abort(*request, response, done_guard.release());
     return;
 }
+
 } // namespace braft
 
 // Expose ec_manager， transaction_coordinator and block_producer interfaces in Node

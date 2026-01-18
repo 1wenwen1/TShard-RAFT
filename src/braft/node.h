@@ -212,6 +212,7 @@ public:
     TransactionCoordinator* transaction_coordinator() { return _tx_coordinator; }
     BlockProducer* block_producer() { return _block_producer; }
 
+    bool is_round_robin_owner(int64_t target_term);
     // timer func
     void handle_election_timeout();
     void handle_vote_timeout();

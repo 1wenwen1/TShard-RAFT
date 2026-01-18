@@ -11,6 +11,7 @@
 #include <braft/transaction_coordinator.h>
 #include <braft/ec_manager.h>
 #include "braft/block_producer.h"
+#include <bvar/bvar.h>
 #include "transaction.pb.h"
 #include <openssl/sha.h>
 #include <iomanip>
@@ -23,6 +24,7 @@
 DEFINE_bool(disable_cli, false, "Disable raft cli service");
 DEFINE_int32(election_timeout_ms, 1000, "Start election in such milliseconds if disconnect with the leader");
 DEFINE_int32(port, 8100, "Listen port of this peer");
+DEFINE_string(ip, "127.0.0.1", "Listening IP");
 DEFINE_int32(snapshot_interval, 30, "Interval between each snapshot");
 DEFINE_string(conf, "", "Initial configuration of the replication group");
 DEFINE_string(data_path, "./data", "Path of data stored on");
@@ -30,9 +32,12 @@ DEFINE_string(group, "Shard1", "Id of the replication group");
 DEFINE_string(peer_conf, "", "Configuration of the peer shard");
 DEFINE_string(all_conf, "", "Configuration of all shards (format: ShardName:Conf;ShardName:Conf)");
 DEFINE_int32(initial_account_num, 10, "Number of initial accounts to create (User0 ... UserN-1)");
-DEFINE_int32(block_interval_ms, 2000, "Block production interval");
+DEFINE_int32(block_interval_ms, 50, "Block production interval");
 DEFINE_int32(EC_K, 2, "Erasure Coding K parameter");
 DEFINE_int32(EC_M, 1, "Erasure Coding M parameter");
+DEFINE_bool(enable_ec, true, "Enable Erasure Coding distribution");
+
+bvar::LatencyRecorder g_server_latency("server_tx_latency");
 
 namespace transaction {
 
@@ -153,6 +158,63 @@ public:
         });
 
         // start block production thread in background
+        
+        // Parse all peers from all_conf for EC distribution
+        std::vector<braft::PeerId> local_peers;
+        std::vector<braft::PeerId> remote_peers;
+        
+        for (auto& kv : _shard_confs) {
+            braft::Configuration conf;
+            if (conf.parse_from(kv.second) == 0) {
+                std::vector<braft::PeerId> shard_peers;
+                conf.list_peers(&shard_peers);
+                
+                if (kv.first == FLAGS_group) {
+                     local_peers.insert(local_peers.end(), shard_peers.begin(), shard_peers.end());
+                } else {
+                     remote_peers.insert(remote_peers.end(), shard_peers.begin(), shard_peers.end());
+                }
+            }
+        }
+        
+        std::vector<braft::PeerId> final_peers;
+        if (!remote_peers.empty()) {
+            // Sort to ensure deterministic order
+            std::sort(remote_peers.begin(), remote_peers.end());
+            
+            // Round-robin rotation based on Shard ID
+            // "Round-robin evenly send to all nodes outside this shard"
+            int rot_offset = 0;
+            if (FLAGS_group.find("Shard") == 0) {
+                 try {
+                     // Using modulo of size to distribute evenly if many shards
+                     int shard_num = std::stoi(FLAGS_group.substr(5));
+                     int remote_count = (int)remote_peers.size();
+                     if (remote_count > 0) {
+                         // A simple hash-like offset to spread out
+                         rot_offset = shard_num % remote_count;
+                     }
+                 } catch (...) {}
+            }
+            
+            if (rot_offset > 0 && rot_offset < (int)remote_peers.size()) {
+                std::rotate(remote_peers.begin(), remote_peers.begin() + rot_offset, remote_peers.end());
+            }
+            
+            final_peers.insert(final_peers.end(), remote_peers.begin(), remote_peers.end());
+        }
+        
+        // Append local peers at the end as fallback
+        if (!local_peers.empty()) {
+             std::sort(local_peers.begin(), local_peers.end());
+             final_peers.insert(final_peers.end(), local_peers.begin(), local_peers.end());
+        }
+
+        // if (FLAGS_enable_ec && !final_peers.empty()) {
+        //     _node->block_producer()->set_ec_peers(final_peers);
+        //     LOG(INFO) << "Set " << final_peers.size() << " peers for EC (Remote: " << remote_peers.size() << ", Local: " << local_peers.size() << "). Offset: " << 0;
+        // }
+
         _node->block_producer()->start();
     }
 
@@ -268,15 +330,15 @@ private:
         std::unique_lock<std::mutex> lock(_mutex);
         _block_height.store(block.header().height());
         
-        LOG(INFO) << "Processing Block Height: " << _block_height 
-                  << " Txs: " << block.txs_size() 
-                  << " Prepares: " << block.prepares_size()
-                  << " Commits: " << block.commits_size()
-                  << " Aborts: " << block.aborts_size();
+        // LOG(INFO) << "Processing Block Height: " << _block_height 
+        //           << " Txs: " << block.txs_size() 
+        //           << " Prepares: " << block.prepares_size()
+        //           << " Commits: " << block.commits_size()
+        //           << " Aborts: " << block.aborts_size();
 
         // 1. Process Prepares (Participant)
         for (const auto& req : block.prepares()) {
-            LOG(INFO) << "  [2PC] Prepare " << req.tx_id() << " from " << req.coordinator_shard();
+            // LOG(INFO) << "  [2PC] Prepare " << req.tx_id() << " from " << req.coordinator_shard();
             _pending_2pc_txs[req.tx_id()] = req.tx();
         }
 
@@ -286,10 +348,10 @@ private:
                 Transaction tx = _pending_2pc_txs[req.tx_id()];
                 _accounts[tx.receiver()].balance += tx.amount();
                 _pending_2pc_txs.erase(req.tx_id());
-                LOG(INFO) << "  [2PC] Commit " << req.tx_id() << ". Credited " << tx.amount() << " to " << tx.receiver()
-                          << ". New Balance: " << _accounts[tx.receiver()].balance;
+                // LOG(INFO) << "  [2PC] Commit " << req.tx_id() << ". Credited " << tx.amount() << " to " << tx.receiver()
+                        //   << ". New Balance: " << _accounts[tx.receiver()].balance;
             } else {
-                LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
+                // LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
             }
         }
 
@@ -297,32 +359,32 @@ private:
         for (const auto& req : block.aborts()) {
             if (_pending_2pc_txs.count(req.tx_id())) {
                 _pending_2pc_txs.erase(req.tx_id());
-                LOG(INFO) << "  [2PC] Abort " << req.tx_id();
+                // LOG(INFO) << "  [2PC] Abort " << req.tx_id();
             }
         }
 
         // 4. Process Transactions (Coordinator)
         for (const auto& tx : block.txs()) {
-            if (tx.nonce() != _accounts[tx.sender()].nonce) {
-                LOG(WARNING) << "  [Tx] Failed: Invalid nonce " << tx.sender();
-                continue;
-            }
+            // if (tx.nonce() != _accounts[tx.sender()].nonce) {
+            //     LOG(WARNING) << "  [Tx] Failed: Invalid nonce " << tx.sender();
+            //     continue;
+            // }
             if (_accounts[tx.sender()].balance < tx.amount()) {
-                LOG(WARNING) << "  [Tx] Failed: Insufficient funds " << tx.sender();
+                // LOG(WARNING) << "  [Tx] Failed: Insufficient funds " << tx.sender();
                 continue;
             }
             
             _accounts[tx.sender()].balance -= tx.amount();
-            _accounts[tx.sender()].nonce++;
+            // _accounts[tx.sender()].nonce++;
 
             if (tx.receiver_shard() == FLAGS_group) {
                 _accounts[tx.receiver()].balance += tx.amount();
-                LOG(INFO) << "  [Tx] Intra-shard transfer " << tx.amount() 
-                          << " from " << tx.sender() << " to " << tx.receiver();
+                // LOG(INFO) << "  [Tx] Intra-shard transfer " << tx.amount() 
+                        //   << " from " << tx.sender() << " to " << tx.receiver();
             } else {
-                LOG(INFO) << "  [Tx] Cross-shard transfer " << tx.amount() 
-                          << " from " << tx.sender() << " to " << tx.receiver() 
-                          << " on shard " << tx.receiver_shard() << ". Starting 2PC.";
+                // LOG(INFO) << "  [Tx] Cross-shard transfer " << tx.amount() 
+                        //   << " from " << tx.sender() << " to " << tx.receiver() 
+                        //   << " on shard " << tx.receiver_shard() << ". Starting 2PC.";
                 
                 std::string tx_data;
                 tx.SerializeToString(&tx_data);
@@ -411,25 +473,33 @@ public:
                   const SubmitTxRequest* request,
                   SubmitTxResponse* response,
                   google::protobuf::Closure* done) {
+        // Measure start time
+        int64_t start_time = butil::cpuwide_time_us();
+        
         brpc::ClosureGuard done_guard(done);
         LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
         if (!_fsm->is_leader()) {
             response->set_success(false);
             response->set_message("Not leader");
+            int64_t latency = butil::cpuwide_time_us() - start_time;
+            g_server_latency << latency;
             return;
         }
         
         // To avoid replay attacks, check nonce
         // [BUG] This check is not atomic with adding to mempool, may lead to race conditions
         auto state = _fsm->get_account_state(request->tx().sender());
-        if (request->tx().nonce() != state.nonce) {
-            response->set_success(false);
-            response->set_message("Invalid nonce. Expected: " + std::to_string(state.nonce));
-            return;
-        }
+        // if (request->tx().nonce() != state.nonce) {
+        //     response->set_success(false);
+        //     response->set_message("Invalid nonce. Expected: " + std::to_string(state.nonce));
+        //     return;
+        // }
 
         _fsm->add_to_mempool(request->tx());
         response->set_success(true);
+
+        int64_t latency = butil::cpuwide_time_us() - start_time;
+        g_server_latency << latency;
     }
 
     void Prepare(google::protobuf::RpcController* controller,
@@ -513,11 +583,23 @@ private:
 
 } // namespace transaction
 
+static void* print_stats_thread(void* arg) { 
+    while (!brpc::IsAskedToQuit()) { 
+        bthread_usleep(1000000L); 
+        if (g_server_latency.qps(1) > 0) { 
+            LOG(INFO) << "Server Stat: QPS=" << g_server_latency.qps(1) << " Latency=" << g_server_latency.latency(1) << " Latency_99=" << g_server_latency.latency_percentile(0.99); 
+        } 
+    } 
+    return NULL; 
+}
+
 int main(int argc, char* argv[]) {
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
     // brpc
     butil::AtExitManager exit_manager;
+    // Explicitly expose bvar
+    g_server_latency.expose("custom_latency");
     // rpc server
     brpc::Server server;
     // state machine
@@ -535,7 +617,9 @@ int main(int argc, char* argv[]) {
         return -1;
     }
 
-    if (server.Start(FLAGS_port, NULL) != 0) {
+    brpc::ServerOptions options;
+    options.max_concurrency = 0; // unlimited
+    if (server.Start(FLAGS_port, &options) != 0) {
         LOG(ERROR) << "Fail to start server";
         return -1;
     }
@@ -560,7 +644,7 @@ int main(int argc, char* argv[]) {
     node_options.block_interval_ms = FLAGS_block_interval_ms;
 
     butil::ip_t ip;
-    if (butil::str2ip("127.0.0.1", &ip) != 0) {
+    if (butil::str2ip(FLAGS_ip.c_str(), &ip) != 0) {
         LOG(ERROR) << "Bad IP";
         return -1;
     }
@@ -571,6 +655,9 @@ int main(int argc, char* argv[]) {
     }
 
     fsm.init(&node);
+    // Start stats thread
+    bthread_t tid;
+    bthread_start_background(&tid, NULL, print_stats_thread, NULL);
 
     LOG(INFO) << "Blockchain Shard " << FLAGS_group << " started.";
     server.RunUntilAskedToQuit();

@@ -1,94 +1,213 @@
+// Copyright (c) 2018 Baidu.com, Inc. All Rights Reserved
+// 
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// 
+//     http://www.apache.org/licenses/LICENSE-2.0
+// 
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 #include <gflags/gflags.h>
-#include <butil/logging.h>
-#include <butil/time.h>
+#include <bthread/bthread.h>
 #include <brpc/channel.h>
+#include <brpc/controller.h>
+#include <braft/raft.h>
+#include <braft/util.h>
 #include <braft/route_table.h>
-#include "transaction.pb.h"
+#include <butil/fast_rand.h>
+#include <butil/logging.h>
 #include <iostream>
+#include "transaction.pb.h"
 
-DEFINE_string(conf, "", "Configuration of the sender shard");
-DEFINE_string(group, "Shard1", "Group ID of the sender shard");
-DEFINE_string(sender, "A", "Sender account");
-DEFINE_string(receiver, "B", "Receiver account");
-DEFINE_int64(amount, 10, "Amount to transfer");
-DEFINE_string(receiver_shard, "Shard1", "Shard ID of the receiver");
-DEFINE_bool(query, false, "If true, query account balance instead of transfer");
-DEFINE_string(account, "", "Account to query (if --query is true)");
+DEFINE_bool(log_each_request, false, "Print log for each request");
+DEFINE_bool(use_bthread, false, "Use bthread to send requests");
+DEFINE_int32(thread_num, 50, "Number of threads sending requests");
 DEFINE_int32(timeout_ms, 3000, "Timeout for each request");
+DEFINE_int32(think_time_us, 0, "Sleep time in microseconds after sending a request");
+DEFINE_int32(account_num, 10, "Number of accounts");
+DEFINE_int32(shard_num, 2, "Total number of shards");
+DEFINE_string(all_conf, "", "Configuration of all shards, format: Group1:conf1;Group2:conf2...");
 
-int main(int argc, char* argv[]) {
-    google::ParseCommandLineFlags(&argc, &argv, true);
+bvar::LatencyRecorder g_latency_recorder("transaction_client");
+std::vector<std::string> g_groups;
 
-    // 1. Update Route Table
-    if (braft::rtb::update_configuration(FLAGS_group, FLAGS_conf) != 0) {
-        LOG(ERROR) << "Fail to update route table for " << FLAGS_group;
-        return -1;
-    }
+static void* sender(void* arg) {
+    while (!brpc::IsAskedToQuit()) {
+        if (g_groups.empty()) {
+            bthread_usleep(100000);
+            continue;
+        }
+        // Randomly pick a shard to route the request
+        std::string group = g_groups[butil::fast_rand_less_than(g_groups.size())];
 
-    // 2. Select Leader
-    braft::PeerId leader;
-    while (braft::rtb::select_leader(FLAGS_group, &leader) != 0) {
-        // Leader is unknown in RouteTable. Ask RouteTable to refresh leader
-        // by sending RPCs.
-        butil::Status st = braft::rtb::refresh_leader(
-                    FLAGS_group, FLAGS_timeout_ms);
-        if (!st.ok()) {
-            // Not sure about the leader, sleep for a while and the ask again.
-            LOG(WARNING) << "Fail to refresh_leader : " << st;
+        braft::PeerId leader;
+        // 1. Select leader
+        if (braft::rtb::select_leader(group, &leader) != 0) {
+            butil::Status st = braft::rtb::refresh_leader(group, FLAGS_timeout_ms);
+            if (!st.ok()) {
+                LOG(WARNING) << "Fail to refresh_leader : " << st;
+                bthread_usleep(FLAGS_timeout_ms * 1000L);
+            }
+            continue;
+        }
+
+        // 2. Init Channel
+        brpc::Channel channel;
+        if (channel.Init(leader.addr, NULL) != 0) {
+            LOG(ERROR) << "Fail to init channel to " << leader;
             bthread_usleep(FLAGS_timeout_ms * 1000L);
+            continue;
         }
-    }
+        transaction::BlockchainService_Stub stub(&channel);
 
-    // 3. Init Channel
-    brpc::Channel channel;
-    if (channel.Init(leader.addr, NULL) != 0) {
-        LOG(ERROR) << "Fail to init channel to " << leader;
-        return -1;
-    }
+        // 3. Prepare Transaction Data
+        std::string sender_acc = "User" + std::to_string(butil::fast_rand_less_than(FLAGS_account_num));
+        std::string receiver_acc = "User" + std::to_string(butil::fast_rand_less_than(FLAGS_account_num));
+        // Random receiver shard (1 to shard_num)
+        int r_id = 1 + butil::fast_rand_less_than(FLAGS_shard_num);
+        std::string receiver_shard = "Shard" + std::to_string(r_id);
 
-    transaction::BlockchainService_Stub stub(&channel);
-    brpc::Controller cntl;
-
-    if (FLAGS_query) {
-        transaction::AccountQueryRequest request;
-        request.set_account(FLAGS_account.empty() ? FLAGS_sender : FLAGS_account);
-        transaction::AccountQueryResponse response;
-        stub.QueryAccount(&cntl, &request, &response, NULL);
-        if (!cntl.Failed()) {
-            std::cout << "Account: " << request.account() << " Balance: " << response.balance() << " Nonce: " << response.nonce() << std::endl;
-        } else {
-            LOG(ERROR) << "Query failed: " << cntl.ErrorText();
+        uint64_t nonce = 0;
+        
+        // 4. Query Nonce (To simulate real tx flow)
+        {
+            brpc::Controller cntl;
+            cntl.set_timeout_ms(FLAGS_timeout_ms);
+            transaction::AccountQueryRequest request;
+            request.set_account(sender_acc);
+            transaction::AccountQueryResponse response;
+            stub.QueryAccount(&cntl, &request, &response, NULL);
+            if (!cntl.Failed()) {
+                nonce = response.nonce();
+            } else {
+                 if (cntl.ErrorCode() == EHOSTDOWN || cntl.ErrorCode() == ECONNREFUSED) {
+                     braft::rtb::update_leader(group, braft::PeerId());
+                     bthread_usleep(50000); 
+                     continue;
+                 }
+            }
         }
-    } else {
+
+        // 5. Submit Transaction
+        brpc::Controller cntl;
+        cntl.set_timeout_ms(FLAGS_timeout_ms);
         transaction::SubmitTxRequest request;
         transaction::Transaction* tx = request.mutable_tx();
-        tx->set_tx_id(std::to_string(butil::gettimeofday_us())); // Simple ID
-        tx->set_sender(FLAGS_sender);
-        tx->set_receiver(FLAGS_receiver);
-        tx->set_amount(FLAGS_amount);
-        
-        // Query nonce
-        transaction::AccountQueryRequest query_req;
-        query_req.set_account(FLAGS_sender);
-        transaction::AccountQueryResponse query_res;
-        brpc::Controller query_cntl;
-        stub.QueryAccount(&query_cntl, &query_req, &query_res, NULL);
-        if (!query_cntl.Failed()) {
-            tx->set_nonce(query_res.nonce());
-        } else {
-            tx->set_nonce(0); // Fallback
-            LOG(WARNING) << "Failed to query nonce, using 0";
-        }
-
-        tx->set_sender_shard(FLAGS_group);
-        tx->set_receiver_shard(FLAGS_receiver_shard);
+        tx->set_tx_id(std::to_string(butil::gettimeofday_us()) + "_" + std::to_string(butil::fast_rand_less_than(100000)));
+        tx->set_sender(sender_acc);
+        tx->set_receiver(receiver_acc);
+        tx->set_amount(1);
+        tx->set_nonce(nonce);
+        tx->set_sender_shard(group);
+        tx->set_receiver_shard(receiver_shard);
 
         transaction::SubmitTxResponse response;
         stub.SubmitTx(&cntl, &request, &response, NULL);
-        if (!cntl.Failed() && response.success()) {
-            std::cout << "Transaction Submitted: " << tx->tx_id() << std::endl;
+        
+        if (cntl.Failed()) {
+             braft::rtb::update_leader(group, braft::PeerId());
+             bthread_usleep(50000); // Backoff
+             continue;
+        }
+
+        // Record metrics
+        int64_t lat = cntl.latency_us();
+        if (lat >= 0) {
+            g_latency_recorder << lat;
+        }
+        
+        if (FLAGS_log_each_request) {
+            LOG(INFO) << "Req to " << leader << " id=" << tx->tx_id() << " lat=" << cntl.latency_us();
+            bthread_usleep(1000L * 1000L);
+        }
+
+        if (FLAGS_think_time_us > 0) {
+            bthread_usleep(FLAGS_think_time_us);
+        }
+    }
+    return NULL;
+}
+
+int main(int argc, char* argv[]) {
+    google::ParseCommandLineFlags(&argc, &argv, true);
+    butil::AtExitManager exit_manager;
+
+    // Parse all_conf
+    std::string s = FLAGS_all_conf;
+    size_t pos = 0;
+    while ((pos = s.find(";")) != std::string::npos) {
+        std::string token = s.substr(0, pos);
+        size_t first_colon = token.find(":");
+        if (first_colon != std::string::npos) {
+             std::string group = token.substr(0, first_colon);
+             std::string conf = token.substr(first_colon + 1);
+             if (braft::rtb::update_configuration(group, conf) != 0) {
+                 LOG(ERROR) << "Fail to update route table for " << group;
+             } else {
+                 g_groups.push_back(group);
+                 LOG(INFO) << "Added group: " << group;
+             }
+        }
+        s.erase(0, pos + 1);
+    }
+    // Last entry
+    if (!s.empty()) {
+        size_t first_colon = s.find(":");
+        if (first_colon != std::string::npos) {
+             std::string group = s.substr(0, first_colon);
+             std::string conf = s.substr(first_colon + 1);
+             if (braft::rtb::update_configuration(group, conf) != 0) {
+                 LOG(ERROR) << "Fail to update route table for " << group;
+             } else {
+                 g_groups.push_back(group);
+                 LOG(INFO) << "Added group: " << group;
+             }
+        }
+    }
+
+    if (g_groups.empty()) {
+        LOG(ERROR) << "No groups found in all_conf!";
+        return -1;
+    }
+
+    std::vector<bthread_t> tids;
+    std::vector<pthread_t> pids;
+    if (!FLAGS_use_bthread) {
+        pids.resize(FLAGS_thread_num);
+        for (int i = 0; i < FLAGS_thread_num; ++i) {
+            if (pthread_create(&pids[i], NULL, sender, NULL) != 0) {
+                LOG(ERROR) << "Fail to create pthread";
+                return -1;
+            }
+        }
+    } else {
+        tids.resize(FLAGS_thread_num);
+        for (int i = 0; i < FLAGS_thread_num; ++i) {
+            if (bthread_start_background(&tids[i], NULL, sender, NULL) != 0) {
+                LOG(ERROR) << "Fail to create bthread";
+                return -1;
+            }
+        }
+    }
+
+    while (!brpc::IsAskedToQuit()) {
+        sleep(1);
+        LOG(INFO) << "Sending Request (Round-Robin Shards) "
+                  << " at tps=" << g_latency_recorder.qps(1)
+                  << " latency=" << g_latency_recorder.latency(1);
+    }
+
+    LOG(INFO) << "Client is going to quit";
+    for (int i = 0; i < FLAGS_thread_num; ++i) {
+        if (!FLAGS_use_bthread) {
+            pthread_join(pids[i], NULL);
         } else {
-            LOG(ERROR) << "SubmitTx failed: " << cntl.ErrorText() << " " << response.message();
+            bthread_join(tids[i], NULL);
         }
     }
 

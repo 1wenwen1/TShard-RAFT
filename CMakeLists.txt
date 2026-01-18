@@ -83,7 +83,7 @@ include_directories(
 # ==========================================================
 set(DYNAMIC_LIB
     ${BRPC_LIB}
-    gflags::gflags
+    gflags
     glog::glog
     protobuf::libprotobuf
     ${THRIFT_LIB}           # <--- 使用找到的库文件路径，而不是 Target 名称

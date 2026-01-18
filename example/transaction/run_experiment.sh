@@ -1,20 +1,23 @@
 #!/bin/bash
 
 # run_experiment.sh
-# Usage: ./run_experiment.sh [SHARD_NUM] [NODE_PER_SHARD] [BASE_PORT] [ACCOUNT_NUM] [TX_COUNT]
+# Usage: ./run_experiment.sh [SHARD_NUM] [NODE_PER_SHARD] [BASE_PORT] [ACCOUNT_NUM] [DURATION_SEC]
 
 SHARD_NUM=${1:-2}
 NODE_PER_SHARD=${2:-3}
 BASE_PORT=${3:-8100}
 ACCOUNT_NUM=${4:-10}
-TX_COUNT=${5:-20}
+DURATION_SEC=${5:-60}
 
 BUILD_DIR=$(pwd)
 RUNTIME_DIR="${BUILD_DIR}/runtime"
+ADDRESS=$(hostname -i | awk "{print \$1}")
 
 # Cleanup
 echo "Cleaning up..."
 killall -9 transaction_server 2>/dev/null
+killall -9 transaction_client 2>/dev/null
+sleep 5
 rm -rf "$RUNTIME_DIR"
 mkdir -p "$RUNTIME_DIR"
 
@@ -29,7 +32,7 @@ for (( s=1; s<=SHARD_NUM; s++ )); do
     for (( n=0; n<NODE_PER_SHARD; n++ )); do
         PORT=$((BASE_PORT + (s-1)*100 + n))
         if [ $n -gt 0 ]; then CONF+=","; fi
-        CONF+="127.0.0.1:${PORT}:0"
+        CONF+="${ADDRESS}:${PORT}:0"
     done
     SHARD_CONFS[$SHARD_NAME]=$CONF
     echo "  $SHARD_NAME: $CONF"
@@ -59,9 +62,9 @@ for (( s=1; s<=SHARD_NUM; s++ )); do
         cd "$NODE_DIR"
         
         nohup ${BUILD_DIR}/transaction_server \
-            -port=${PORT} \
+            -port=${PORT} -ip=${ADDRESS} \
             -conf="${SHARD_CONF}" \
-            -peer_conf="${SHARD_CONFS[Shard1]}" \
+            -enable_ec=false -peer_conf="${SHARD_CONFS[$SHARD_NAME]}" \
             -all_conf="${ALL_CONF}" \
             -initial_account_num=${ACCOUNT_NUM} \
             -data_path=./data \
@@ -74,73 +77,58 @@ for (( s=1; s<=SHARD_NUM; s++ )); do
     done
 done
 
-echo "Waiting for 10s for leader election..."
-sleep 10
+echo "Waiting for 25s for leader election..."
+sleep 25
 
 echo "=== Experiment Started ==="
 echo "Shards: $SHARD_NUM"
 echo "Nodes/Shard: $NODE_PER_SHARD"
 echo "Accounts/Shard: $ACCOUNT_NUM"
-echo "Total Transactions: $TX_COUNT"
-
-START_TS=$(date +%s%3N)
-echo "Start Timestamp: $START_TS"
+echo "Running Duration: ${DURATION_SEC}s"
 
 CLIENT_PIDS=()
 
-for (( i=1; i<=TX_COUNT; i++ )); do
-    # Pick Random Sender Shard
-    S_ID=$((1 + RANDOM % SHARD_NUM))
-    S_SHARD="Shard${S_ID}"
-    S_CONF="${SHARD_CONFS[$S_SHARD]}"
+echo "Starting Client..."
+
+# Launching a single client instance that routes to all shards
+nohup ${BUILD_DIR}/transaction_client \
+    -all_conf="${ALL_CONF}" \
+    -thread_num=50 \
+    -think_time_us=50 \
+    -use_bthread=false \
+    -account_num=${ACCOUNT_NUM} \
+    -shard_num=${SHARD_NUM} \
+    -timeout_ms=3000 \
+    > ${BUILD_DIR}/client_transparent.log 2>&1 &
+
+CLIENT_PIDS+=($!)
+
+echo "Client running. Waiting for ${DURATION_SEC} seconds..."
+sleep ${DURATION_SEC}
+
+echo "Stopping clients..."
+killall -SIGINT transaction_client
+sleep 2
+killall -9 transaction_client 2>/dev/null
+sleep 5
+
+echo "Experiment Completed. Check client_transparent.log for TPS metrics."
+grep "at tps=" ${BUILD_DIR}/client_transparent.log | tail -n 20
+
+STATS_LOG="${BUILD_DIR}/server_stats.log"
+rm -f "$STATS_LOG"
+echo "Collecting server statistics into ${STATS_LOG}..."
+
+# Loop through all node log files to aggregate stats
+for log_file in ${RUNTIME_DIR}/*/log.txt; do
+    # Extract node name from path (e.g., Shard1_node0)
+    node_name=$(basename $(dirname "$log_file"))
     
-    # Pick Random Sender Account
-    if [ "$ACCOUNT_NUM" -gt 0 ]; then
-       S_ACC="User$((RANDOM % ACCOUNT_NUM))"
-    else
-       S_ACC="A"
-    fi
-    
-    # Pick Random Receiver
-    R_ID=$((1 + RANDOM % SHARD_NUM))
-    R_SHARD="Shard${R_ID}"
-    
-    if [ "$ACCOUNT_NUM" -gt 0 ]; then
-       R_ACC="User$((RANDOM % ACCOUNT_NUM))"
-    else
-       R_ACC="B"
-    fi
-    
-    ${BUILD_DIR}/transaction_client \
-        -conf="${S_CONF}" \
-        -group="${S_SHARD}" \
-        -sender="${S_ACC}" \
-        -receiver="${R_ACC}" \
-        -amount=1 \
-        -receiver_shard="${R_SHARD}" > /dev/null 2>&1 &
-        
-    CLIENT_PIDS+=($!)
+    # Grep stats, prepend node name, and append to the stats log
+    grep "Server Stat:" "$log_file" | sed "s/^/[${node_name}] /" >> "$STATS_LOG"
 done
 
-echo "Waiting for clients to finish submission..."
-for pid in "${CLIENT_PIDS[@]}"; do
-    wait $pid
-done
+echo "=== Server Handling Statistics (Sample from ${STATS_LOG}) ==="
+tail -n 20 "$STATS_LOG"
 
-END_TS=$(date +%s%3N)
-echo "End Timestamp: $END_TS"
-
-echo "All transactions submitted. Waiting final processing time..."
-sleep 3
-
-DURATION=$((END_TS - START_TS))
-echo "Submission Duration: ${DURATION}ms"
-
-if [ $DURATION -gt 0 ]; then
-    TPS=$(awk "BEGIN {print ($TX_COUNT * 1000) / $DURATION}")
-    echo "Approx Submission Throughput: $TPS tx/s"
-fi
-
-echo "Experiment Completed."
-echo "To clean up: pkill -f transaction_server"
 exit 0
