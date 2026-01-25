@@ -22,30 +22,49 @@ set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 include(FindThreads)
 
 # ==========================================================
+# 0. Set VCPKG environment
+# ==========================================================
+include_directories("${CMAKE_CURRENT_BINARY_DIR}")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src")
+set(VCPKG_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/../vcpkg/installed/x64-linux")
+list(APPEND CMAKE_PREFIX_PATH "${VCPKG_PREFIX}")
+include_directories("${VCPKG_PREFIX}/include")
+link_directories("${VCPKG_PREFIX}/lib")
+link_directories("${CMAKE_CURRENT_SOURCE_DIR}/../isa-l/.libs")
+
+
+
+set(Protobuf_PROTOC_EXECUTABLE "${VCPKG_PREFIX}/tools/protobuf/protoc")
+# ==========================================================
 # 1. 依赖查找
 # ==========================================================
 find_package(Protobuf REQUIRED)
-find_package(glog REQUIRED)
 find_package(gflags REQUIRED)
+
+if(TARGET gflags AND NOT TARGET gflags::gflags)
+    add_library(gflags::gflags ALIAS gflags)
+endif()
+
+find_package(glog REQUIRED)
 find_package(OpenSSL REQUIRED)
 
 # --- LevelDB 手动查找 ---
-find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h)
-find_library(LEVELDB_LIB NAMES leveldb)
+find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h HINTS "${VCPKG_PREFIX}/include")
+find_library(LEVELDB_LIB NAMES leveldb HINTS "${VCPKG_PREFIX}/lib")
 if(NOT LEVELDB_LIB)
     message(FATAL_ERROR "Fail to find leveldb. Please install it: ./vcpkg install leveldb")
 endif()
 
 # --- BRPC 手动查找 ---
-find_path(BRPC_INCLUDE_PATH NAMES brpc/server.h)
-find_library(BRPC_LIB NAMES brpc)
+find_path(BRPC_INCLUDE_PATH NAMES brpc/server.h HINTS "${VCPKG_PREFIX}/include")
+find_library(BRPC_LIB NAMES brpc HINTS "${VCPKG_PREFIX}/lib")
 if(NOT BRPC_LIB)
     message(FATAL_ERROR "brpc library not found. Ensure it is installed via vcpkg.")
 endif()
 
 # --- Thrift 手动查找 (修复链接错误) ---
-find_path(THRIFT_INCLUDE_PATH NAMES thrift/Thrift.h)
-find_library(THRIFT_LIB NAMES thrift)
+find_path(THRIFT_INCLUDE_PATH NAMES thrift/Thrift.h HINTS "${VCPKG_PREFIX}/include")
+find_library(THRIFT_LIB NAMES thrift HINTS "${VCPKG_PREFIX}/lib")
 if(NOT THRIFT_LIB)
     message(FATAL_ERROR "Thrift library not found. Please install it: ./vcpkg install thrift")
 endif()
@@ -76,6 +95,7 @@ include_directories(
     ${LEVELDB_INCLUDE_PATH}
     ${THRIFT_INCLUDE_PATH}  # 添加 Thrift 头文件路径
     ${PROJECT_SOURCE_DIR}/../isa-l/include
+    ${PROJECT_SOURCE_DIR}/../isa-l
 )
 
 # ==========================================================

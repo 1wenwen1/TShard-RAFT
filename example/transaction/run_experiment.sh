@@ -1,30 +1,47 @@
 #!/bin/bash
-
-# run_experiment.sh
-# Usage: ./run_experiment.sh [SHARD_NUM] [NODE_PER_SHARD] [BASE_PORT] [ACCOUNT_NUM] [DURATION_SEC]
-
 SHARD_NUM=${1:-2}
 NODE_PER_SHARD=${2:-3}
 BASE_PORT=${3:-8100}
 ACCOUNT_NUM=${4:-10}
 DURATION_SEC=${5:-60}
 
+# === Performance Tuning Parameters ===
+# You can override these via environment variables or edit them here.
+
+# Server Parameters
+SERVER_CONCURRENCY=${SERVER_CONCURRENCY:-128}
+RAFT_SYNC=${RAFT_SYNC:-false}
+BLOCK_INTERVAL_MS=${BLOCK_INTERVAL_MS:-50}
+MAX_ITEMS_PER_BLOCK=${MAX_ITEMS_PER_BLOCK:-1000}
+
+# Client Parameters
+CLIENT_THREAD_NUM=${CLIENT_THREAD_NUM:-50}
+THINK_TIME_US=${THINK_TIME_US:-500}
+USE_BTHREAD=${USE_BTHREAD:-true}
+TIMEOUT_MS=${TIMEOUT_MS:-5000}
+# =====================================
+
 BUILD_DIR=$(pwd)
 RUNTIME_DIR="${BUILD_DIR}/runtime"
-ADDRESS=$(hostname -i | awk "{print \$1}")
 
-# Cleanup
+echo "Using Runtime Directory: ${RUNTIME_DIR}"
+mkdir -p "${RUNTIME_DIR}"
+
+RAW_ADDRESS=$(hostname -i | awk '{print $1}')
+ADDRESS=$RAW_ADDRESS
+if [[ "$RAW_ADDRESS" == *":"* ]]; then
+  echo "Detected IPv6: $RAW_ADDRESS"
+  ADDRESS="[$RAW_ADDRESS]"
+fi
+
 echo "Cleaning up..."
 killall -9 transaction_server 2>/dev/null
 killall -9 transaction_client 2>/dev/null
-sleep 5
-rm -rf "$RUNTIME_DIR"
-mkdir -p "$RUNTIME_DIR"
+sleep 3
+rm -rf "${RUNTIME_DIR}"
+mkdir -p "${RUNTIME_DIR}"
 
-# Generate Configurations
 declare -A SHARD_CONFS
-
-# Format: IP:PORT:0
 echo "Generating configurations..."
 for (( s=1; s<=SHARD_NUM; s++ )); do
     SHARD_NAME="Shard${s}"
@@ -38,7 +55,6 @@ for (( s=1; s<=SHARD_NUM; s++ )); do
     echo "  $SHARD_NAME: $CONF"
 done
 
-# Build all_conf string: Shard1:conf;Shard2:conf...
 ALL_CONF=""
 for s in "${!SHARD_CONFS[@]}"; do
     if [ -n "$ALL_CONF" ]; then ALL_CONF+=";"; fi
@@ -46,7 +62,6 @@ for s in "${!SHARD_CONFS[@]}"; do
 done
 echo "Global Config: $ALL_CONF"
 
-# Start Nodes
 echo "Starting nodes..."
 for (( s=1; s<=SHARD_NUM; s++ )); do
     SHARD_NAME="Shard${s}"
@@ -69,8 +84,12 @@ for (( s=1; s<=SHARD_NUM; s++ )); do
             -initial_account_num=${ACCOUNT_NUM} \
             -data_path=./data \
             -group=${SHARD_NAME} \
-             > log.txt 2>&1 &
-        
+            -minloglevel=2 \
+            -bthread_concurrency=${SERVER_CONCURRENCY} \
+            -raft_sync=${RAFT_SYNC} \
+            -block_interval_ms=${BLOCK_INTERVAL_MS} \
+            -max_items_per_block=${MAX_ITEMS_PER_BLOCK} \
+            > log.txt 2>&1 &
         disown
 
         cd "$RUNTIME_DIR"
@@ -85,23 +104,19 @@ echo "Shards: $SHARD_NUM"
 echo "Nodes/Shard: $NODE_PER_SHARD"
 echo "Accounts/Shard: $ACCOUNT_NUM"
 echo "Running Duration: ${DURATION_SEC}s"
-
-CLIENT_PIDS=()
+echo "Server Concurrency: ${SERVER_CONCURRENCY}"
+echo "Client Threads: ${CLIENT_THREAD_NUM}"
 
 echo "Starting Client..."
-
-# Launching a single client instance that routes to all shards
 nohup ${BUILD_DIR}/transaction_client \
     -all_conf="${ALL_CONF}" \
-    -thread_num=50 \
-    -think_time_us=50 \
-    -use_bthread=false \
+    -thread_num=${CLIENT_THREAD_NUM} \
+    -think_time_us=${THINK_TIME_US} \
+    -use_bthread=${USE_BTHREAD} \
     -account_num=${ACCOUNT_NUM} \
     -shard_num=${SHARD_NUM} \
-    -timeout_ms=3000 \
-    > ${BUILD_DIR}/client_transparent.log 2>&1 &
-
-CLIENT_PIDS+=($!)
+    -timeout_ms=${TIMEOUT_MS} \
+    > ${RUNTIME_DIR}/client_transparent.log 2>&1 &
 
 echo "Client running. Waiting for ${DURATION_SEC} seconds..."
 sleep ${DURATION_SEC}
@@ -112,20 +127,16 @@ sleep 2
 killall -9 transaction_client 2>/dev/null
 sleep 5
 
-echo "Experiment Completed. Check client_transparent.log for TPS metrics."
-grep "at tps=" ${BUILD_DIR}/client_transparent.log | tail -n 20
+echo "Experiment Completed. Check ${RUNTIME_DIR}/client_transparent.log for TPS metrics."
+grep "at tps=" ${RUNTIME_DIR}/client_transparent.log | tail -n 20
 
-STATS_LOG="${BUILD_DIR}/server_stats.log"
+STATS_LOG="${RUNTIME_DIR}/server_stats.log"
 rm -f "$STATS_LOG"
 echo "Collecting server statistics into ${STATS_LOG}..."
 
-# Loop through all node log files to aggregate stats
 for log_file in ${RUNTIME_DIR}/*/log.txt; do
-    # Extract node name from path (e.g., Shard1_node0)
     node_name=$(basename $(dirname "$log_file"))
-    
-    # Grep stats, prepend node name, and append to the stats log
-    grep "Server Stat:" "$log_file" | sed "s/^/[${node_name}] /" >> "$STATS_LOG"
+    grep "Server Stat:" "$log_file" | sed "s/^/[$node_name] /" >> "$STATS_LOG"
 done
 
 echo "=== Server Handling Statistics (Sample from ${STATS_LOG}) ==="

@@ -6,10 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Set vcpkg path
-set(CMAKE_PREFIX_PATH "/home/megafeet/dev/RL/vcpkg/installed/x64-linux" ${CMAKE_PREFIX_PATH})
-set(Thrift_DIR "/home/megafeet/dev/RL/vcpkg/installed/x64-linux/share/thrift")
-set(gflags_DIR "/home/megafeet/dev/RL/vcpkg/installed/x64-linux/share/gflags")
-set(glog_DIR "/home/megafeet/dev/RL/vcpkg/installed/x64-linux/share/glog")
+set(VCPKG_ROOT "/home/xiaoqing_wen/vcpkg/installed/x64-linux")
+set(CMAKE_PREFIX_PATH "${VCPKG_ROOT}" ${CMAKE_PREFIX_PATH})
+set(Thrift_DIR "${VCPKG_ROOT}/share/thrift")
+set(gflags_DIR "${VCPKG_ROOT}/share/gflags")
+set(glog_DIR "${VCPKG_ROOT}/share/glog")
 
 set(GFLAGS_USE_TARGET_NAMESPACE TRUE)
 # --- 1. Find System Libraries ---
@@ -20,8 +21,11 @@ find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(gflags CONFIG REQUIRED)
 find_package(glog CONFIG REQUIRED)
-# find_package(Thrift CONFIG REQUIRED)
 find_package(leveldb CONFIG REQUIRED)
+
+# Need absl and utf8_range for protobuf 22+ linkage
+find_package(absl CONFIG REQUIRED)
+find_package(utf8_range CONFIG REQUIRED)
 
 # --- 2. Manually specify braft ---
 if(NOT DEFINED BRAFT_PATH)
@@ -31,10 +35,6 @@ endif()
 message(STATUS "Using BRAFT_PATH: ${BRAFT_PATH}")
 
 set(BRAFT_LIB "${BRAFT_PATH}/lib/libbraft.a")
-# find_library(BRAFT_LIB NAMES libbraft.a braft
-#     PATHS ${BRAFT_PATH}/lib
-#     NO_DEFAULT_PATH
-#     REQUIRED)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 include_directories(${BRAFT_PATH}/include)
@@ -54,8 +54,7 @@ endif()
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../isa-l)
 
 # --- Protobuf Generation ---
-# protobuf_generate_cpp(PROTO_SRC PROTO_HEADER ${CMAKE_CURRENT_SOURCE_DIR}/transaction.proto)
-find_program(PROTOC_EXECUTABLE protoc PATHS "/home/megafeet/dev/RL/vcpkg/installed/x64-linux/tools/protobuf" NO_DEFAULT_PATH)
+find_program(PROTOC_EXECUTABLE protoc PATHS "${VCPKG_ROOT}/tools/protobuf" NO_DEFAULT_PATH)
 if (NOT PROTOC_EXECUTABLE)
     message(STATUS "vcpkg protoc not found, falling back to system protoc")
     set(PROTOC_EXECUTABLE /usr/bin/protoc)
@@ -85,15 +84,29 @@ set(COMMON_LIBS
     ${ISAL_LIB}
     unofficial::brpc::brpc
     protobuf::libprotobuf
-    # gflags::gflags
-    # glog::glog
-    # thrift::thrift
     leveldb::leveldb
     Threads::Threads
     OpenSSL::SSL
     OpenSSL::Crypto
     ZLIB::ZLIB
     dl
+    absl::str_format_internal
+    absl::check
+    absl::log_internal_message
+    absl::status
+    absl::synchronization
+    absl::strings
+    absl::base
+    absl::bits
+    absl::statusor
+    absl::flat_hash_set
+    absl::flat_hash_map
+    absl::node_hash_set
+    absl::node_hash_map
+    absl::hash
+    absl::utility
+    utf8_range::utf8_range
+    utf8_range::utf8_validity
 )
 
 target_link_libraries(transaction_client PRIVATE ${COMMON_LIBS})
@@ -102,7 +115,6 @@ target_link_libraries(transaction_server PRIVATE ${COMMON_LIBS})
 target_include_directories(transaction_client PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_include_directories(transaction_server PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
-# Fix for Protobuf 5.x compatibility with braft built against older protobuf
 target_compile_definitions(transaction_server PRIVATE
     "PROTOBUF_NAMESPACE_OPEN=namespace google { namespace protobuf {"
     "PROTOBUF_NAMESPACE_CLOSE=} }"

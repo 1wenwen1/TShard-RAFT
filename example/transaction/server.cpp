@@ -33,11 +33,106 @@ DEFINE_string(peer_conf, "", "Configuration of the peer shard");
 DEFINE_string(all_conf, "", "Configuration of all shards (format: ShardName:Conf;ShardName:Conf)");
 DEFINE_int32(initial_account_num, 10, "Number of initial accounts to create (User0 ... UserN-1)");
 DEFINE_int32(block_interval_ms, 50, "Block production interval");
+DEFINE_int32(max_items_per_block, 2000, "Max items (txs) per block");
 DEFINE_int32(EC_K, 2, "Erasure Coding K parameter");
 DEFINE_int32(EC_M, 1, "Erasure Coding M parameter");
-DEFINE_bool(enable_ec, true, "Enable Erasure Coding distribution");
+DEFINE_bool(enable_ec, false, "Enable Erasure Coding distribution");
 
 bvar::LatencyRecorder g_server_latency("server_tx_latency");
+bvar::LatencyRecorder g_commit_latency("server_commit_latency");
+
+
+// Helper function to manually parse IPv6 addresses with brackets [IPv6]:port:idx
+// Standard braft::Configuration::parse_from uses sscanf which fails on brackets.
+int parse_peer(const std::string& peer_str, braft::PeerId* peer) {
+    std::string ip_str;
+    int port = 0;
+    int idx = 0;
+    
+    std::string remaining = peer_str;
+    bool is_ipv6 = false;
+    
+    // Check for IPv6 bracket
+    if (!remaining.empty() && remaining[0] == '[') {
+        size_t close_bracket = remaining.find(']');
+        if (close_bracket == std::string::npos) return -1;
+        ip_str = remaining.substr(1, close_bracket - 1);
+        remaining = remaining.substr(close_bracket + 1);
+        is_ipv6 = true;
+    } else {
+        size_t colon = remaining.find(':');
+        if (colon == std::string::npos) return -1;
+        ip_str = remaining.substr(0, colon);
+        remaining = remaining.substr(colon);
+    }
+    
+    // Now remaining should start with :Port optionally :Idx
+    if (remaining.empty() || remaining[0] != ':') return -1;
+    remaining = remaining.substr(1); // skip colon
+    
+    size_t next_colon = remaining.find(':');
+    try {
+        if (next_colon != std::string::npos) {
+            port = std::stoi(remaining.substr(0, next_colon));
+            idx = std::stoi(remaining.substr(next_colon + 1));
+        } else {
+            port = std::stoi(remaining);
+            idx = 0;
+        }
+    } catch (...) {
+        return -1;
+    }
+    
+    butil::EndPoint ep;
+    int ret = -1;
+    if (is_ipv6) {
+        // Must use string-based str2endpoint for IPv6/Extended Endpoints
+        std::string buf = "[" + ip_str + "]:" + std::to_string(port);
+        ret = butil::str2endpoint(buf.c_str(), &ep);
+        if (ret != 0) {
+            // LOG(ERROR) << "str2endpoint(ipv6) failed for: " << buf;
+        }
+    } else {
+        ret = butil::str2endpoint(ip_str.c_str(), port, &ep);
+        if (ret != 0) {
+            // LOG(ERROR) << "str2endpoint(ipv4) failed for: " << ip_str << ":" << port;
+        }
+    }
+    
+    if (ret != 0) return -1;
+    *peer = braft::PeerId(ep, idx);
+    // LOG(INFO) << "Parsed peer: " << *peer;
+    return 0;
+}
+
+int parse_configuration(const std::string& conf_str, braft::Configuration* conf) {
+    // LOG(INFO) << "Input conf_str: " << conf_str;
+    conf->reset();
+    if (conf_str.empty()) return 0;
+    
+    std::string str = conf_str;
+    size_t pos = 0;
+    while ((pos = str.find(',')) != std::string::npos) {
+        std::string token = str.substr(0, pos);
+        braft::PeerId peer;
+        if (parse_peer(token, &peer) != 0) {
+            // LOG(ERROR) << "Fail to parse peer: " << token;
+            return -1;
+        }
+        conf->add_peer(peer);
+        str.erase(0, pos + 1);
+    }
+    if (!str.empty()) {
+        braft::PeerId peer;
+        if (parse_peer(str, &peer) != 0) {
+            // LOG(ERROR) << "Fail to parse peer: " << str;
+            return -1;
+        }
+        conf->add_peer(peer);
+    }
+    // LOG(INFO) << "Parsed configuration info: " << *conf;
+    return 0;
+}
 
 namespace transaction {
 
@@ -87,7 +182,7 @@ public:
         }
         parse_single_conf(confs);
         
-        LOG(INFO) << "Parsed " << _shard_confs.size() << " shard configurations from all_conf.";
+        // LOG(INFO) << "Parsed " << _shard_confs.size() << " shard configurations from all_conf.";
     }
 
     void parse_single_conf(const std::string& entry) {
@@ -96,7 +191,7 @@ public:
         std::string name = entry.substr(0, colon_pos);
         std::string conf = entry.substr(colon_pos + 1);
         _shard_confs[name] = conf;
-        LOG(INFO) << "  Shard: " << name << " -> " << conf;
+        // LOG(INFO) << "  Shard: " << name << " -> " << conf;
     }
 
     virtual ~BlockchainStateMachine() {
@@ -165,7 +260,7 @@ public:
         
         for (auto& kv : _shard_confs) {
             braft::Configuration conf;
-            if (conf.parse_from(kv.second) == 0) {
+            if (parse_configuration(kv.second, &conf) == 0) {
                 std::vector<braft::PeerId> shard_peers;
                 conf.list_peers(&shard_peers);
                 
@@ -273,24 +368,24 @@ public:
 
     void on_leader_start(int64_t term) {
         _leader_term.store(term, std::memory_order_release);
-        LOG(INFO) << "Leader start at term " << term;
+        // LOG(INFO) << "Leader start at term " << term;
     }
 
     void on_leader_stop(const butil::Status& status) {
         _leader_term.store(-1, std::memory_order_release);
-        LOG(INFO) << "Leader stop";
+        // LOG(INFO) << "Leader stop";
     }
 
     void on_shutdown() {
-        LOG(INFO) << "This node is down";
+        // LOG(INFO) << "This node is down";
     }
 
     void on_error(const ::braft::Error& e) {
-        LOG(ERROR) << "Met raft error " << e;
+        // LOG(ERROR) << "Met raft error " << e;
     }
 
     void on_configuration_committed(const ::braft::Configuration& conf) {
-        LOG(INFO) << "Configuration committed: " << conf;
+        // LOG(INFO) << "Configuration committed: " << conf;
     }
 
     // --- Logic ---
@@ -298,7 +393,7 @@ public:
         std::string data;
         tx.SerializeToString(&data);
         _node->block_producer()->add_tx(data);
-        LOG(INFO) << "Added tx " << tx.tx_id() << " to mempool.";
+        // LOG(INFO) << "Added tx " << tx.tx_id() << " to mempool.";
     }
 
     // 2PC Request Pools
@@ -365,6 +460,7 @@ private:
 
         // 4. Process Transactions (Coordinator)
         for (const auto& tx : block.txs()) {
+            g_commit_latency << 1;
             // if (tx.nonce() != _accounts[tx.sender()].nonce) {
             //     LOG(WARNING) << "  [Tx] Failed: Invalid nonce " << tx.sender();
             //     continue;
@@ -473,22 +569,18 @@ public:
                   const SubmitTxRequest* request,
                   SubmitTxResponse* response,
                   google::protobuf::Closure* done) {
-        // Measure start time
-        int64_t start_time = butil::cpuwide_time_us();
-        
         brpc::ClosureGuard done_guard(done);
-        LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
+        // LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
         if (!_fsm->is_leader()) {
             response->set_success(false);
             response->set_message("Not leader");
-            int64_t latency = butil::cpuwide_time_us() - start_time;
-            g_server_latency << latency;
+            g_server_latency << 1;
             return;
         }
         
         // To avoid replay attacks, check nonce
         // [BUG] This check is not atomic with adding to mempool, may lead to race conditions
-        auto state = _fsm->get_account_state(request->tx().sender());
+        // auto state = _fsm->get_account_state(request->tx().sender());
         // if (request->tx().nonce() != state.nonce) {
         //     response->set_success(false);
         //     response->set_message("Invalid nonce. Expected: " + std::to_string(state.nonce));
@@ -497,9 +589,7 @@ public:
 
         _fsm->add_to_mempool(request->tx());
         response->set_success(true);
-
-        int64_t latency = butil::cpuwide_time_us() - start_time;
-        g_server_latency << latency;
+        g_server_latency << 1;
     }
 
     void Prepare(google::protobuf::RpcController* controller,
@@ -548,7 +638,7 @@ public:
                       google::protobuf::Closure* done) {
         brpc::ClosureGuard done_guard(done);
         auto state = _fsm->get_account_state(request->account());
-        LOG(INFO) << "QueryAccount " << request->account() << " returning balance " << state.balance;
+        // LOG(INFO) << "QueryAccount " << request->account() << " returning balance " << state.balance;
         response->set_balance(state.balance);
         response->set_nonce(state.nonce);
     }
@@ -586,8 +676,13 @@ private:
 static void* print_stats_thread(void* arg) { 
     while (!brpc::IsAskedToQuit()) { 
         bthread_usleep(1000000L); 
-        if (g_server_latency.qps(1) > 0) { 
-            LOG(INFO) << "Server Stat: QPS=" << g_server_latency.qps(1) << " Latency=" << g_server_latency.latency(1) << " Latency_99=" << g_server_latency.latency_percentile(0.99); 
+        int64_t qps_in = g_server_latency.qps(1);
+        int64_t qps_commit = g_commit_latency.qps(1);
+        
+        if (qps_in > 0 || qps_commit > 0) { 
+            std::cerr << "[STATS] In-QPS=" << qps_in 
+                      << " | Commit-TPS=" << qps_commit
+                      << std::endl;
         } 
     } 
     return NULL; 
@@ -596,6 +691,10 @@ static void* print_stats_thread(void* arg) {
 int main(int argc, char* argv[]) {
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
+    google::InitGoogleLogging(argv[0]);
+    FLAGS_logtostderr = true;
+    // FLAGS_minloglevel = 0;
+    // FLAGS_v = 4;
     // brpc
     butil::AtExitManager exit_manager;
     // Explicitly expose bvar
@@ -608,49 +707,58 @@ int main(int argc, char* argv[]) {
     transaction::BlockchainServiceImpl service(&fsm);
 
     if (server.AddService(&service, brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        LOG(ERROR) << "Fail to add service";
+        // LOG(ERROR) << "Fail to add service";
         return -1;
     }
 
-    if (braft::add_service(&server, FLAGS_port) != 0) {
-        LOG(ERROR) << "Fail to add raft service";
+        std::string ip_str = FLAGS_ip;
+    butil::EndPoint point;
+    int ret = -1;
+    if (!ip_str.empty() && ip_str.front() == '[') {
+         // IPv6 with brackets
+         std::string buf = ip_str + ":" + std::to_string(FLAGS_port);
+         ret = butil::str2endpoint(buf.c_str(), &point);
+    } else {
+         ret = butil::str2endpoint(ip_str.c_str(), FLAGS_port, &point);
+    }
+    
+    if (ret != 0) {
+        // LOG(ERROR) << "Bad IP: " << FLAGS_ip;
+        return -1;
+    }
+        if (braft::add_service(&server, point) != 0) {
+        // LOG(ERROR) << "Fail to add raft service";
         return -1;
     }
 
     brpc::ServerOptions options;
-    options.max_concurrency = 0; // unlimited
-    if (server.Start(FLAGS_port, &options) != 0) {
-        LOG(ERROR) << "Fail to start server";
+    options.max_concurrency = 0;
+    if (server.Start(point, &options) != 0) {
+        // LOG(ERROR) << "Fail to start Server";
         return -1;
     }
 
-    // node configuration
+    braft::Node node(FLAGS_group, braft::PeerId(point));
     braft::NodeOptions node_options;
     if (node_options.initial_conf.parse_from(FLAGS_conf) != 0) {
-        LOG(ERROR) << "Fail to parse configuration `" << FLAGS_conf << '\'';
+        // LOG(ERROR) << "Fail to parse configuration `" << FLAGS_conf << "'";
         return -1;
     }
     node_options.election_timeout_ms = FLAGS_election_timeout_ms;
     node_options.fsm = &fsm;
     node_options.node_owns_fsm = false;
-    node_options.snapshot_interval_s = FLAGS_snapshot_interval;
     std::string prefix = "local://" + FLAGS_data_path;
     node_options.log_uri = prefix + "/log";
     node_options.raft_meta_uri = prefix + "/raft_meta";
     node_options.snapshot_uri = prefix + "/snapshot";
     node_options.disable_cli = FLAGS_disable_cli;
+    node_options.snapshot_interval_s = FLAGS_snapshot_interval;
     node_options.ec_k = FLAGS_EC_K;
     node_options.ec_m = FLAGS_EC_M;
     node_options.block_interval_ms = FLAGS_block_interval_ms;
 
-    butil::ip_t ip;
-    if (butil::str2ip(FLAGS_ip.c_str(), &ip) != 0) {
-        LOG(ERROR) << "Bad IP";
-        return -1;
-    }
-    braft::Node node(FLAGS_group, braft::PeerId(butil::EndPoint(ip, FLAGS_port)));
     if (node.init(node_options) != 0) {
-        LOG(ERROR) << "Fail to init raft node";
+        // LOG(ERROR) << "Fail to init raft node";
         return -1;
     }
 
@@ -659,7 +767,7 @@ int main(int argc, char* argv[]) {
     bthread_t tid;
     bthread_start_background(&tid, NULL, print_stats_thread, NULL);
 
-    LOG(INFO) << "Blockchain Shard " << FLAGS_group << " started.";
+    // LOG(INFO) << "Blockchain Shard " << FLAGS_group << " started.";
     server.RunUntilAskedToQuit();
     node.shutdown(NULL);
     node.join();

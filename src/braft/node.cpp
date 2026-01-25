@@ -87,10 +87,37 @@ int SnapshotTimer::adjust_timeout_ms(int timeout_ms) {
     if (!_first_schedule) {
         return timeout_ms;
     }
-    if (timeout_ms > 0) {
-        timeout_ms = butil::fast_rand_less_than(timeout_ms) + 1;
-    }
+
     _first_schedule = false;
+
+    if (timeout_ms <= 0) {
+        return timeout_ms;
+    }
+
+    // RR to eliminate randomness
+    std::vector<PeerId> peers;
+    // get all peers
+    if (_node->list_peers(&peers).ok() && !peers.empty()) {
+        // sort peers to get a stable order
+        std::sort(peers.begin(), peers.end());
+        
+        int my_index = -1;
+        for (size_t i = 0; i < peers.size(); ++i) {
+            if (peers[i] == _node->node_id().peer_id) {
+                my_index = i;
+                break;
+            }
+        }
+
+        if (my_index >= 0) {
+            // Use 1000ms as base to avoid 'thundering herd' at 1000ms caused by clamping
+            // New Range: [1000, 1000 + timeout]
+            int64_t rr_timeout = 1000 + (int64_t)timeout_ms * my_index / peers.size();
+            
+            return (int)rr_timeout;
+        }
+    }
+
     return timeout_ms;
 }
 
@@ -507,12 +534,13 @@ int NodeImpl::init(const NodeOptions& options) {
         _ec_manager = new ECManager(options.ec_k, options.ec_m);
     }
     _ec_manager->init(this);
-    _block_producer->init(this, options.block_interval_ms); // [新增]
+    _block_producer->init(this, options.block_interval_ms, options.max_items_per_block); // [新增]
+    _block_producer->set_ec_configuration(options.enable_ec, options.all_conf, _group_id);
     _tx_coordinator->init(this);
     _shard_id = options.shard_id;
 
     // check _server_id
-    if (butil::IP_ANY == _server_id.addr.ip) {
+    if (butil::IP_ANY == _server_id.addr.ip && false) { // Patched to disable check
         LOG(ERROR) << "Group " << _group_id 
                    << " Node can't started from IP_ANY";
         return -1;
@@ -1103,14 +1131,18 @@ bool NodeImpl::is_round_robin_owner(int64_t target_term) {
     // check if current node is the owner
     auto it = std::find(peers.begin(), peers.end(), _server_id);
     if (it == peers.end()) {
+LOG(INFO) << "RR_DEBUG: " << _server_id << " NOT IN PEERS";
         return false; 
     }
 
     size_t my_index = std::distance(peers.begin(), it);
+LOG(INFO) << "RR_DEBUG: " << _server_id << " peers=" << peers.size() << " term=" << target_term << " my=" << my_index << " owner=" << owner_index;
+for(auto& p : peers) LOG(INFO) << "PEER: " << p;
     return (my_index == owner_index);
 }
 
 void NodeImpl::handle_election_timeout() {
+    LOG(INFO) << "Timer fired for " << _group_id;
     std::unique_lock<raft_mutex_t> lck(_mutex);
 
     // check state
@@ -1123,16 +1155,16 @@ void NodeImpl::handle_election_timeout() {
     bool is_my_turn = is_round_robin_owner(next_term);
 
     //skip election if it's not my turn
-    if (!is_my_turn) {
-        _election_timer.start();
-        return;
-    }
+//     if (!is_my_turn) {
+//         _election_timer.start();
+//         return;
+//     }
 
     // Trigger vote manually, or wait until follower lease expire.
     if (!_vote_triggered && !_follower_lease.expired()) {
-
         return;
     }
+
     bool triggered = _vote_triggered;
     _vote_triggered = false;
 
@@ -1143,8 +1175,7 @@ void NodeImpl::handle_election_timeout() {
                                     _leader_id.to_string().c_str());
     reset_leader_id(empty_id, status);
 
-    // if leader log isn't up-to-date, won't elect self as leader
-    return pre_vote(&lck, triggered);
+    return elect_self(&lck);
     // Don't touch any thing of *this ever after
 }
 
@@ -2279,6 +2310,8 @@ int NodeImpl::handle_request_vote_request(const RequestVoteRequest* request,
                       << " current_term " << _current_term;
             break;
         }
+        // [Round-Robin] Verify if the candidate is the expected leader
+
 
         // get last_log_id outof node mutex
         lck.unlock();
@@ -3807,7 +3840,6 @@ void NodeImpl::handle_abort_request(brpc::Controller* controller, const braft::A
     _options.fsm->on_abort(*request, response, done_guard.release());
     return;
 }
-
 } // namespace braft
 
 // Expose ec_manager， transaction_coordinator and block_producer interfaces in Node
@@ -3822,4 +3854,4 @@ TransactionCoordinator* Node::transaction_coordinator() {
 BlockProducer* Node::block_producer() {
     return _impl->block_producer();
 }
-}
+} // namespace braft

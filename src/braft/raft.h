@@ -678,11 +678,15 @@ struct NodeOptions {
     int shard_id;
     // [新增] 纠删码参数
     // 默认值: -1 (禁用)
+    std::string all_conf;
+    bool enable_ec;
     int ec_k;
     int ec_m;
     // [新增] 区块生产间隔 (ms)
     // 默认: 1000
     int block_interval_ms;
+    // [新增] 每个区块包含的最大交易数量
+    int max_items_per_block;
      
     // Construct a default instance
     NodeOptions();
@@ -709,6 +713,7 @@ inline NodeOptions::NodeOptions()
     , ec_k(-1)
     , ec_m(-1)
     , block_interval_ms(1000)
+    , max_items_per_block(0)
 {}
 
 inline int NodeOptions::get_catchup_timeout_ms() {

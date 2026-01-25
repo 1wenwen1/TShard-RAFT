@@ -22,21 +22,113 @@
 #include <butil/fast_rand.h>
 #include <butil/logging.h>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <atomic>
 #include "transaction.pb.h"
 
 DEFINE_bool(log_each_request, false, "Print log for each request");
 DEFINE_bool(use_bthread, false, "Use bthread to send requests");
-DEFINE_int32(thread_num, 50, "Number of threads sending requests");
-DEFINE_int32(timeout_ms, 3000, "Timeout for each request");
-DEFINE_int32(think_time_us, 0, "Sleep time in microseconds after sending a request");
+DEFINE_int32(thread_num, 20, "Number of threads sending requests");
+DEFINE_int32(timeout_ms, 100, "Timeout for each request");
+DEFINE_int32(think_time_us, 50, "Sleep time in microseconds after sending a request");
 DEFINE_int32(account_num, 10, "Number of accounts");
 DEFINE_int32(shard_num, 2, "Total number of shards");
 DEFINE_string(all_conf, "", "Configuration of all shards, format: Group1:conf1;Group2:conf2...");
 
+
+// Helper function to manually parse IPv6 addresses with brackets [IPv6]:port:idx
+int parse_peer(const std::string& peer_str, braft::PeerId* peer) {
+    std::string ip_str;
+    int port = 0;
+    int idx = 0;
+    
+    std::string remaining = peer_str;
+    bool is_ipv6 = false;
+    
+    // Check for IPv6 bracket
+    if (!remaining.empty() && remaining[0] == '[') {
+        size_t close_bracket = remaining.find(']');
+        if (close_bracket == std::string::npos) return -1;
+        ip_str = remaining.substr(1, close_bracket - 1);
+        remaining = remaining.substr(close_bracket + 1);
+        is_ipv6 = true;
+    } else {
+        size_t colon = remaining.find(':');
+        if (colon == std::string::npos) return -1;
+        ip_str = remaining.substr(0, colon);
+        remaining = remaining.substr(colon);
+    }
+    
+    if (remaining.empty() || remaining[0] != ':') return -1;
+    remaining = remaining.substr(1); // skip colon
+    
+    size_t next_colon = remaining.find(':');
+    try {
+        if (next_colon != std::string::npos) {
+            port = std::stoi(remaining.substr(0, next_colon));
+            idx = std::stoi(remaining.substr(next_colon + 1));
+        } else {
+            port = std::stoi(remaining);
+            idx = 0;
+        }
+    } catch (...) {
+        return -1;
+    }
+    
+    butil::EndPoint ep;
+    int ret = -1;
+    if (is_ipv6) {
+        std::string buf = "[" + ip_str + "]:" + std::to_string(port);
+        ret = butil::str2endpoint(buf.c_str(), &ep);
+    } else {
+        ret = butil::str2endpoint(ip_str.c_str(), port, &ep);
+    }
+    
+    if (ret != 0) return -1;
+    *peer = braft::PeerId(ep, idx);
+    return 0;
+}
+
+int parse_configuration(const std::string& conf_str, braft::Configuration* conf) {
+    conf->reset();
+    if (conf_str.empty()) return 0;
+    
+    std::string str = conf_str;
+    size_t pos = 0;
+    while ((pos = str.find(',')) != std::string::npos) {
+        std::string token = str.substr(0, pos);
+        braft::PeerId peer;
+        if (parse_peer(token, &peer) != 0) {
+            LOG(ERROR) << "Fail to parse peer: " << token;
+            return -1;
+        }
+        conf->add_peer(peer);
+        str.erase(0, pos + 1);
+    }
+    if (!str.empty()) {
+        braft::PeerId peer;
+        if (parse_peer(str, &peer) != 0) {
+            LOG(ERROR) << "Fail to parse peer: " << str;
+            return -1;
+        }
+        conf->add_peer(peer);
+    }
+    return 0;
+}
 bvar::LatencyRecorder g_latency_recorder("transaction_client");
+std::atomic<int64_t> g_total_req(0);
+std::atomic<int64_t> g_sent_req(0);
 std::vector<std::string> g_groups;
 
 static void* sender(void* arg) {
+    // To avoid DDoS, introduce exponential backoff when errors occur
+    int consecutive_failures = 0;
+    const int max_backoff_us = 100000;
+
+    // Optimization: reuse variables to reduce overhead
+    thread_local std::map<std::string, std::shared_ptr<brpc::Channel>> channel_cache;
+
     while (!brpc::IsAskedToQuit()) {
         if (g_groups.empty()) {
             bthread_usleep(100000);
@@ -51,19 +143,27 @@ static void* sender(void* arg) {
             butil::Status st = braft::rtb::refresh_leader(group, FLAGS_timeout_ms);
             if (!st.ok()) {
                 LOG(WARNING) << "Fail to refresh_leader : " << st;
-                bthread_usleep(FLAGS_timeout_ms * 1000L);
+                bthread_usleep(100000);
             }
             continue;
         }
 
         // 2. Init Channel
-        brpc::Channel channel;
-        if (channel.Init(leader.addr, NULL) != 0) {
-            LOG(ERROR) << "Fail to init channel to " << leader;
-            bthread_usleep(FLAGS_timeout_ms * 1000L);
-            continue;
+        std::shared_ptr<brpc::Channel> channel_ptr;
+        auto it = channel_cache.find(leader.to_string());
+        if (it != channel_cache.end()) {
+            channel_ptr = it->second;
+        } else {
+            channel_ptr = std::make_shared<brpc::Channel>();
+            if (channel_ptr->Init(leader.addr, NULL) != 0) {
+                LOG(ERROR) << "Fail to init channel to " << leader;
+                bthread_usleep(100000);
+                continue;
+            }
+            channel_cache[leader.to_string()] = channel_ptr;
         }
-        transaction::BlockchainService_Stub stub(&channel);
+
+        transaction::BlockchainService_Stub stub(channel_ptr.get());
 
         // 3. Prepare Transaction Data
         std::string sender_acc = "User" + std::to_string(butil::fast_rand_less_than(FLAGS_account_num));
@@ -74,25 +174,6 @@ static void* sender(void* arg) {
 
         uint64_t nonce = 0;
         
-        // 4. Query Nonce (To simulate real tx flow)
-        {
-            brpc::Controller cntl;
-            cntl.set_timeout_ms(FLAGS_timeout_ms);
-            transaction::AccountQueryRequest request;
-            request.set_account(sender_acc);
-            transaction::AccountQueryResponse response;
-            stub.QueryAccount(&cntl, &request, &response, NULL);
-            if (!cntl.Failed()) {
-                nonce = response.nonce();
-            } else {
-                 if (cntl.ErrorCode() == EHOSTDOWN || cntl.ErrorCode() == ECONNREFUSED) {
-                     braft::rtb::update_leader(group, braft::PeerId());
-                     bthread_usleep(50000); 
-                     continue;
-                 }
-            }
-        }
-
         // 5. Submit Transaction
         brpc::Controller cntl;
         cntl.set_timeout_ms(FLAGS_timeout_ms);
@@ -107,18 +188,40 @@ static void* sender(void* arg) {
         tx->set_receiver_shard(receiver_shard);
 
         transaction::SubmitTxResponse response;
+        g_sent_req++;
         stub.SubmitTx(&cntl, &request, &response, NULL);
         
         if (cntl.Failed()) {
-             braft::rtb::update_leader(group, braft::PeerId());
-             bthread_usleep(50000); // Backoff
-             continue;
+            consecutive_failures++;
+            
+            // backoff_time with exponential backoff
+            int base_backoff = 10000 * (1 << std::min(consecutive_failures, 5)); 
+            if (base_backoff > max_backoff_us) base_backoff = max_backoff_us;
+            
+            // add some jitter
+            int jitter = butil::fast_rand_less_than(base_backoff);
+            int final_backoff = base_backoff / 2 + jitter;
+
+
+            // don't discard leader info for some errors
+            if (cntl.ErrorCode() == brpc::ELIMIT || cntl.ErrorCode() == EAGAIN) {
+                 bthread_usleep(final_backoff); 
+            } else {
+                LOG(WARNING) << "Rpc Failed: " << cntl.ErrorText();
+                braft::rtb::update_leader(group, braft::PeerId());
+                bthread_usleep(50000);
+            }
+            continue;
         }
+
+        // Reset consecutive failures on success
+        consecutive_failures = 0;
 
         // Record metrics
         int64_t lat = cntl.latency_us();
         if (lat >= 0) {
             g_latency_recorder << lat;
+            g_total_req++;
         }
         
         if (FLAGS_log_each_request) {
@@ -146,7 +249,11 @@ int main(int argc, char* argv[]) {
         if (first_colon != std::string::npos) {
              std::string group = token.substr(0, first_colon);
              std::string conf = token.substr(first_colon + 1);
-             if (braft::rtb::update_configuration(group, conf) != 0) {
+             braft::Configuration c;
+             if (parse_configuration(conf, &c) != 0) {
+                 LOG(ERROR) << "Fail to parse configuration for " << group;
+             }
+             if (braft::rtb::update_configuration(group, c) != 0) {
                  LOG(ERROR) << "Fail to update route table for " << group;
              } else {
                  g_groups.push_back(group);
@@ -161,7 +268,11 @@ int main(int argc, char* argv[]) {
         if (first_colon != std::string::npos) {
              std::string group = s.substr(0, first_colon);
              std::string conf = s.substr(first_colon + 1);
-             if (braft::rtb::update_configuration(group, conf) != 0) {
+             braft::Configuration c;
+             if (parse_configuration(conf, &c) != 0) {
+                 LOG(ERROR) << "Fail to parse configuration for " << group;
+             }
+             if (braft::rtb::update_configuration(group, c) != 0) {
                  LOG(ERROR) << "Fail to update route table for " << group;
              } else {
                  g_groups.push_back(group);
@@ -195,11 +306,17 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    int64_t last_sent_count = 0;
     while (!brpc::IsAskedToQuit()) {
         sleep(1);
+        int64_t current_sent_count = g_sent_req.load();
+        int64_t sending_tps = current_sent_count - last_sent_count;
+        last_sent_count = current_sent_count;
+
         LOG(INFO) << "Sending Request (Round-Robin Shards) "
-                  << " at tps=" << g_latency_recorder.qps(1)
-                  << " latency=" << g_latency_recorder.latency(1);
+                  << " sending_tps=" << sending_tps
+                  << " success_tps=" << g_latency_recorder.qps(1)
+                  << " latency=" << g_latency_recorder.latency(1) << " total_success=" << g_total_req.load() << " exact_ts=" << butil::gettimeofday_us();
     }
 
     LOG(INFO) << "Client is going to quit";

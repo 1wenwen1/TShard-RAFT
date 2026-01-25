@@ -34,7 +34,7 @@ public:
     BlockProducer();
     virtual ~BlockProducer();
 
-    void init(NodeImpl* node, int block_interval_ms);
+    void init(NodeImpl* node, int block_interval_ms, int max_items_per_block = 0);
     //start/stop block producer thread
     void start();
     void stop();
@@ -58,9 +58,13 @@ public:
         const std::vector<std::string>& aborts
     );
 
+    void set_ec_configuration(bool enable_ec, const std::string& all_conf, const std::string& current_group);
+
+
 private:
     NodeImpl* _node;
     int _block_interval_ms;
+    int _max_items_per_block;
     bool _running;
     bthread_t _tid;
     std::mutex _pool_mutex;
@@ -72,6 +76,11 @@ private:
     
     // block factory
     BlockFactory _factory;
+
+    bool _enable_ec;
+    std::string _current_group;
+    std::vector<PeerId> _remote_peers;
+    void parse_all_conf(const std::string& all_conf, const std::string& current_group);
 };
 
 } // namespace braft

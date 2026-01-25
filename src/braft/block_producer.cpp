@@ -36,16 +36,17 @@ private:
     std::vector<std::string> _aborts;
 };
 
-BlockProducer::BlockProducer() : _node(NULL), _block_interval_ms(1000), _running(false), _tid(0) {}
+BlockProducer::BlockProducer() : _node(NULL), _block_interval_ms(1000), _max_items_per_block(0), _running(false), _tid(0), _enable_ec(false) {}
 
 BlockProducer::~BlockProducer() {
     stop();
 }
 
 // Initialize the block producer with the node and block interval
-void BlockProducer::init(NodeImpl* node, int block_interval_ms) {
+void BlockProducer::init(NodeImpl* node, int block_interval_ms, int max_items_per_block) {
     _node = node;
     _block_interval_ms = block_interval_ms;
+    _max_items_per_block = max_items_per_block;
 }
 
 // Start the block producer thread
@@ -114,6 +115,64 @@ void* BlockProducer::block_producer_thread(void* arg) {
     return NULL;
 }
 
+// Set the Erasure Coding configuration
+void BlockProducer::set_ec_configuration(bool enable_ec, const std::string& all_conf, const std::string& current_group) {
+    _enable_ec = enable_ec;
+    if (_enable_ec) {
+        parse_all_conf(all_conf, current_group);
+    }
+}
+
+// Parse the EC configuration string
+void BlockProducer::parse_all_conf(const std::string& all_conf, const std::string& current_group) {
+    _remote_peers.clear();
+    _current_group = current_group;
+    
+    std::string conf_copy = all_conf;
+    size_t pos = 0;
+    std::string token;
+    while ((pos = conf_copy.find(";")) != std::string::npos) {
+        token = conf_copy.substr(0, pos);
+        
+        size_t colon_pos = token.find(":");
+        if (colon_pos != std::string::npos) {
+            std::string shard_name = token.substr(0, colon_pos);
+            std::string conf_str = token.substr(colon_pos + 1);
+            
+            if (shard_name != _current_group) {
+                Configuration conf;
+                if (conf.parse_from(conf_str) == 0) {
+                    std::vector<PeerId> peers;
+                    conf.list_peers(&peers);
+                    _remote_peers.insert(_remote_peers.end(), peers.begin(), peers.end());
+                } else {
+                    LOG(WARNING) << "BlockProducer failed to parse conf for shard: " << shard_name;
+                }
+            }
+        }
+        conf_copy.erase(0, pos + 1);
+    }
+
+    if (!conf_copy.empty()) {
+         size_t colon_pos = conf_copy.find(":");
+         if (colon_pos != std::string::npos) {
+            std::string shard_name = conf_copy.substr(0, colon_pos);
+             if (shard_name != _current_group) {
+                std::string conf_str = conf_copy.substr(colon_pos + 1);
+                Configuration conf;
+                if (conf.parse_from(conf_str) == 0) {
+                    std::vector<PeerId> peers;
+                    conf.list_peers(&peers);
+                    _remote_peers.insert(_remote_peers.end(), peers.begin(), peers.end());
+                }
+             }
+         }
+    }
+    
+    LOG(INFO) << "EC Configuration Loaded: Enable=" << _enable_ec 
+              << ", Remote Peers Count=" << _remote_peers.size();
+}
+
 // Produce a block from the pools and submit it to Raft
 void BlockProducer::produce_block() {
     std::vector<std::string> txs;
@@ -127,8 +186,15 @@ void BlockProducer::produce_block() {
             return;
         }
         
-        txs.insert(txs.end(), _mempool.begin(), _mempool.end());
-        _mempool.clear();
+        if (_max_items_per_block > 0) {
+            while (txs.size() < (size_t)_max_items_per_block && !_mempool.empty()) {
+                txs.push_back(_mempool.front());
+                _mempool.pop_front();
+            }
+        } else {
+            txs.insert(txs.end(), _mempool.begin(), _mempool.end());
+            _mempool.clear();
+        }
         
         prepares.insert(prepares.end(), _prepare_pool.begin(), _prepare_pool.end());
         _prepare_pool.clear();
@@ -153,18 +219,35 @@ void BlockProducer::produce_block() {
     }
 
     // EC encode and distribute
-    // peers to distribute to
-    // not yet implemented
-    std::vector<PeerId> peers;
-    if (_node->list_peers(&peers).ok()) {
+    if (_enable_ec) {
+        std::vector<PeerId> target_peers;
+        
+        if (_remote_peers.empty()) {
+            LOG(WARNING) << "EC enabled but no remote peers found in all_conf!";
+        } else {
+            // Round Robin Selection
+            size_t n = _remote_peers.size();
+            size_t offset = block.height % n;
+            
+            for (size_t i = 0; i < n; ++i) {
+                target_peers.push_back(_remote_peers[(offset + i) % n]);
+            }
+        }
+
         std::string group_id = _node->node_id().group_id;
         
-        if (_node->ec_manager()->encode_and_distribute(block.data, block.height, peers, group_id)) {
-             LOG(INFO) << "EC Encoded and Distributed block height " << block.height;
-        } else {
-             LOG(ERROR) << "EC Encode/Distribute failed for height " << block.height;
+        if (!target_peers.empty()) {
+            if (_node->ec_manager()->encode_and_distribute(block.data, block.height, target_peers, group_id)) {
+                 LOG(INFO) << "EC Encoded and Distributed block height " << block.height 
+                           << " to " << target_peers.size() << " remote peers.";
+            } else {
+                 LOG(ERROR) << "EC Encode/Distribute failed for height " << block.height;
+            }
         }
+    } else {
+        LOG(INFO) << "EC distribution disabled.";
     }
+    
 
     // submit the block to Raft as a Task
     Task task;

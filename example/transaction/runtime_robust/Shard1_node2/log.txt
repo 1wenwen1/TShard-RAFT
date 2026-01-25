@@ -1,0 +1,15 @@
+[STATS] In-QPS=1679 (AdmLat=1) | Commit-TPS=1518
+[STATS] In-QPS=3359 (AdmLat=2) | Commit-TPS=3458
+[STATS] In-QPS=3398 (AdmLat=2) | Commit-TPS=3298
+[STATS] In-QPS=3419 (AdmLat=2) | Commit-TPS=3498
+[STATS] In-QPS=3395 (AdmLat=2) | Commit-TPS=3316
+[STATS] In-QPS=3438 (AdmLat=2) | Commit-TPS=3523
+[STATS] In-QPS=3439 (AdmLat=1) | Commit-TPS=3334
+[STATS] In-QPS=3378 (AdmLat=2) | Commit-TPS=3498
+[STATS] In-QPS=3435 (AdmLat=2) | Commit-TPS=3336
+[STATS] In-QPS=3319 (AdmLat=3) | Commit-TPS=3439
+[STATS] In-QPS=3319 (AdmLat=2) | Commit-TPS=3239
+[STATS] In-QPS=3359 (AdmLat=2) | Commit-TPS=3299
+[STATS] In-QPS=3335 (AdmLat=2) | Commit-TPS=3454
+[STATS] In-QPS=3436 (AdmLat=1) | Commit-TPS=3376
+[STATS] In-QPS=3438 (AdmLat=1) | Commit-TPS=3517
