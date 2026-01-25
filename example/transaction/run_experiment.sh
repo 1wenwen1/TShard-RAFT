@@ -27,7 +27,7 @@ RUNTIME_DIR="${BUILD_DIR}/runtime"
 echo "Using Runtime Directory: ${RUNTIME_DIR}"
 mkdir -p "${RUNTIME_DIR}"
 
-RAW_ADDRESS=$(hostname -i | awk '{print $1}')
+RAW_ADDRESS=$(hostname -I | awk '{for(i=1;i<=NF;i++) if($i !~ /:/) {print $i; exit}}')
 ADDRESS=$RAW_ADDRESS
 if [[ "$RAW_ADDRESS" == *":"* ]]; then
   echo "Detected IPv6: $RAW_ADDRESS"
