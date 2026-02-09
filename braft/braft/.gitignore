@@ -1,0 +1,29 @@
+# Resetting gitignore
+build/
+output/
+runtime/
+data/
+logs/
+.vscode/
+.idea/
+# Large Files
+*.qcow2
+*.iso
+*.img
+*.vmdk
+# Binaries
+*.so
+*.a
+*.o
+*.exe
+transaction_server
+transaction_client
+counter_server
+block_server
+braft_cli
+# CMake
+CMakeCache.txt
+CMakeFiles/
+Makefile
+cmake_install.cmake
+

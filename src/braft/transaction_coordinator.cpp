@@ -1,0 +1,152 @@
+#include "braft/transaction_coordinator.h"
+#include "braft/node.h"
+#include "braft/raft.pb.h"
+#include "braft/route_table.h"
+#include <brpc/channel.h>
+#include <butil/logging.h>
+#include <bthread/bthread.h>
+
+namespace braft {
+
+TransactionCoordinator::TransactionCoordinator() : _node(NULL) {}
+TransactionCoordinator::~TransactionCoordinator() {}
+
+void TransactionCoordinator::init(NodeImpl* node) {
+    _node = node;
+}
+
+struct CoordinatorArgs {
+    TransactionCoordinator* coordinator;
+    std::string tx_id;
+    std::string tx_data;
+    std::string target_shard;
+    std::string peer_conf;
+};
+
+// Thread function for the transaction coordinator
+// adapt to the bthread signature
+// can only accept void* as argument and return void*
+static void* coordinator_thread(void* arg) {
+    CoordinatorArgs* args = (CoordinatorArgs*)arg;
+    args->coordinator->run_coordinator(args->tx_id, args->tx_data, args->target_shard, args->peer_conf);
+    delete args;
+    return NULL;
+}
+
+// Start the transaction coordinator thread
+void TransactionCoordinator::start(const std::string& tx_id, const std::string& tx_data, const std::string& target_shard, const std::string& peer_conf) {
+    CoordinatorArgs* args = new CoordinatorArgs{this, tx_id, tx_data, target_shard, peer_conf};
+    bthread_t tid;
+    if (bthread_start_background(&tid, NULL, coordinator_thread, args) != 0) {
+        LOG(ERROR) << "Fail to start coordinator thread";
+        delete args;
+    }
+}
+
+// The main logic of the transaction coordinator
+void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_data, std::string target_shard, std::string peer_conf) {
+    // 1. Send Prepare
+    PrepareRequest prepare_req;
+    prepare_req.set_tx_id(tx_id);
+    prepare_req.set_group_id(target_shard);
+    prepare_req.set_tx_data(tx_data);
+    prepare_req.set_coordinator_shard(_node->node_id().group_id);
+
+    bool prepare_ok = false;
+    while (true) {
+        PeerId leader;
+        // Select leader for the target shard
+        if (rtb::select_leader(target_shard, &leader) != 0) {
+            // Failed to select leader, update configuration and retry
+            rtb::update_configuration(target_shard, peer_conf);
+            rtb::refresh_leader(target_shard, 1000);
+            bthread_usleep(1000000);
+            continue;
+        }
+        
+        // Initialize brpc channel to the leader
+        brpc::Channel channel;
+        
+        if (channel.Init(leader.addr, NULL) != 0) {
+            bthread_usleep(1000000);
+            continue;
+        }
+        
+        // Let the leader be the coordinator peer
+        prepare_req.set_peer_id(leader.to_string());
+        RaftService_Stub stub(&channel);
+        brpc::Controller cntl;
+        cntl.set_timeout_ms(2000);
+        PrepareResponse response;
+        stub.prepare(&cntl, &prepare_req, &response, NULL);
+        
+        if (!cntl.Failed()) {
+            if (response.vote()) {
+                prepare_ok = true;
+                break;
+            } else {
+                LOG(WARNING) << "2PC Prepare rejected by " << target_shard;
+                break; // Abort
+            }
+        } else {
+            LOG(WARNING) << "2PC Prepare failed to " << target_shard << ": " << cntl.ErrorText();
+            bthread_usleep(1000000);
+        }
+    }
+
+    if (prepare_ok) {
+        // 2. Send Commit
+        CommitRequest commit_req;
+        commit_req.set_tx_id(tx_id);
+        commit_req.set_group_id(target_shard);
+        
+        while (true) {
+            PeerId leader;
+            if (rtb::select_leader(target_shard, &leader) != 0) {
+                rtb::update_configuration(target_shard, peer_conf);
+                rtb::refresh_leader(target_shard, 1000);
+                bthread_usleep(1000000);
+                continue;
+            }
+            brpc::Channel channel;
+            if (channel.Init(leader.addr, NULL) != 0) { bthread_usleep(1000000); continue; }
+            commit_req.set_peer_id(leader.to_string());
+            RaftService_Stub stub(&channel);
+            brpc::Controller cntl;
+            cntl.set_timeout_ms(2000);
+            CommitResponse response;
+            stub.commit(&cntl, &commit_req, &response, NULL);
+            if (!cntl.Failed() && response.success()) break;
+            bthread_usleep(1000000);
+        }
+        LOG(INFO) << "2PC Transaction " << tx_id << " Committed.";
+    } else {
+        // 3. Send Abort
+        AbortRequest abort_req;
+        abort_req.set_tx_id(tx_id);
+        abort_req.set_group_id(target_shard);
+        
+        while (true) {
+            PeerId leader;
+            if (rtb::select_leader(target_shard, &leader) != 0) {
+                rtb::update_configuration(target_shard, peer_conf);
+                rtb::refresh_leader(target_shard, 1000);
+                bthread_usleep(1000000);
+                continue;
+            }
+            brpc::Channel channel;
+            if (channel.Init(leader.addr, NULL) != 0) { bthread_usleep(1000000); continue; }
+            abort_req.set_peer_id(leader.to_string());
+            RaftService_Stub stub(&channel);
+            brpc::Controller cntl;
+            cntl.set_timeout_ms(2000);
+            AbortResponse response;
+            stub.abort(&cntl, &abort_req, &response, NULL);
+            if (!cntl.Failed() && response.success()) break;
+            bthread_usleep(1000000);
+        }
+        LOG(ERROR) << "2PC Transaction " << tx_id << " Aborted.";
+    }
+}
+
+} // namespace braft

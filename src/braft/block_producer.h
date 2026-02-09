@@ -1,0 +1,94 @@
+#ifndef BRAFT_BLOCK_PRODUCER_H
+#define BRAFT_BLOCK_PRODUCER_H
+
+#include <string>
+#include <vector>
+#include <deque>
+#include <mutex>
+#include <functional>
+#include <utility>
+#include <bthread/bthread.h>
+#include "braft/raft.pb.h"
+#include "braft/configuration.h"
+
+namespace braft {
+
+class NodeImpl;
+
+// block definition
+struct ProducedBlock {
+    std::string data;
+    int64_t height;
+};
+
+// block factory function type
+// used to generate blocks from txs and 2pc requests
+typedef std::function<ProducedBlock(
+    const std::vector<std::string>& txs,
+    const std::vector<std::string>& prepares,
+    const std::vector<std::string>& commits,
+    const std::vector<std::string>& aborts
+)> BlockFactory;
+
+class BlockProducer {
+public:
+    BlockProducer();
+    // Constructor matching legacy usage if needed (though node.cpp seems to use default + init)
+    BlockProducer(NodeImpl* node, int block_interval, int max_items_per_block);
+    virtual ~BlockProducer();
+
+    // Init method called by NodeImpl
+    void init(NodeImpl* node, int block_interval, int max_items_per_block = 0);
+    
+    //start/stop block producer thread
+    void start();
+    void stop();
+
+    // set block factory
+    void set_block_factory(BlockFactory factory);
+    // Legacy init that sets factory (if needed by other code)
+    int init(const BlockFactory& factory);
+
+    void add_tx(const std::string& tx_data);
+    void add_prepare(const std::string& req_data);
+    void add_commit(const std::string& req_data);
+    void add_abort(const std::string& req_data);
+
+    static void* block_producer_thread(void* arg);
+    void produce_block();
+
+    // retry when failed to append block
+    void readd_items(
+        const std::vector<std::string>& txs,
+        const std::vector<std::string>& prepares,
+        const std::vector<std::string>& commits,
+        const std::vector<std::string>& aborts
+    );
+
+    void set_ec_configuration(bool enable_ec, const std::string& all_conf, const std::string& current_group);
+
+private:
+    NodeImpl* _node;
+    int _block_interval;
+    int _max_items_per_block;
+    bool _running;
+    bthread_t _tid;
+    std::mutex _pool_mutex;
+    // data pools
+    std::deque<std::string> _mempool;
+    std::deque<std::string> _prepare_pool;
+    std::deque<std::string> _commit_pool;
+    std::deque<std::string> _abort_pool;
+    
+    // block factory
+    BlockFactory _factory;
+
+    bool _enable_ec;
+    std::string _current_group;
+    std::vector<std::pair<PeerId, std::string>> _remote_peers;
+    void parse_all_conf(const std::string& all_conf, const std::string& current_group);
+};
+
+} // namespace braft
+
+#endif // BRAFT_BLOCK_PRODUCER_H

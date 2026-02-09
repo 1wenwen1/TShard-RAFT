@@ -1,0 +1,9 @@
+nohup: ignoring input
+Clean VM
+Run VM 32 vcpus 8G RAM
+  Image: ./my_overlay_2.qcow2
+TD started by QEMU with PID: 2582611.
+To log in with the non-root user (default: tdx / password: 123456), as specified in setup-tdx-config, use:
+   $ ssh -p 10023 <username>@localhost
+To log in as root (default password: 123456), use:
+   $ ssh -p 10023 root@localhost
