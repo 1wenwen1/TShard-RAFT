@@ -280,6 +280,7 @@ class Transaction final : public ::google::protobuf::Message
     kReceiverShardFieldNumber = 9,
     kAmountFieldNumber = 4,
     kNonceFieldNumber = 5,
+    kStartTimestampUsFieldNumber = 10,
   };
   // required string tx_id = 1;
   bool has_tx_id() const;
@@ -422,12 +423,23 @@ class Transaction final : public ::google::protobuf::Message
   void _internal_set_nonce(::uint64_t value);
 
   public:
+  // optional int64 start_timestamp_us = 10;
+  bool has_start_timestamp_us() const;
+  void clear_start_timestamp_us() ;
+  ::int64_t start_timestamp_us() const;
+  void set_start_timestamp_us(::int64_t value);
+
+  private:
+  ::int64_t _internal_start_timestamp_us() const;
+  void _internal_set_start_timestamp_us(::int64_t value);
+
+  public:
   // @@protoc_insertion_point(class_scope:transaction.Transaction)
  private:
   class _Internal;
   friend class ::google::protobuf::internal::TcParser;
   static const ::google::protobuf::internal::TcParseTable<
-      4, 9, 0,
+      4, 10, 0,
       85, 2>
       _table_;
 
@@ -456,6 +468,7 @@ class Transaction final : public ::google::protobuf::Message
     ::google::protobuf::internal::ArenaStringPtr receiver_shard_;
     ::int64_t amount_;
     ::uint64_t nonce_;
+    ::int64_t start_timestamp_us_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
   union { Impl_ _impl_; };
@@ -4987,6 +5000,34 @@ inline void Transaction::set_allocated_receiver_shard(std::string* value) {
     _impl_.receiver_shard_.Set("", GetArena());
   }
   // @@protoc_insertion_point(field_set_allocated:transaction.Transaction.receiver_shard)
+}
+
+// optional int64 start_timestamp_us = 10;
+inline bool Transaction::has_start_timestamp_us() const {
+  bool value = (_impl_._has_bits_[0] & 0x00000200u) != 0;
+  return value;
+}
+inline void Transaction::clear_start_timestamp_us() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.start_timestamp_us_ = ::int64_t{0};
+  _impl_._has_bits_[0] &= ~0x00000200u;
+}
+inline ::int64_t Transaction::start_timestamp_us() const {
+  // @@protoc_insertion_point(field_get:transaction.Transaction.start_timestamp_us)
+  return _internal_start_timestamp_us();
+}
+inline void Transaction::set_start_timestamp_us(::int64_t value) {
+  _internal_set_start_timestamp_us(value);
+  _impl_._has_bits_[0] |= 0x00000200u;
+  // @@protoc_insertion_point(field_set:transaction.Transaction.start_timestamp_us)
+}
+inline ::int64_t Transaction::_internal_start_timestamp_us() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.start_timestamp_us_;
+}
+inline void Transaction::_internal_set_start_timestamp_us(::int64_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.start_timestamp_us_ = value;
 }
 
 // -------------------------------------------------------------------

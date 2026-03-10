@@ -30,7 +30,7 @@ set(VCPKG_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/../vcpkg/installed/x64-linux")
 list(APPEND CMAKE_PREFIX_PATH "${VCPKG_PREFIX}")
 include_directories("${VCPKG_PREFIX}/include")
 link_directories("${VCPKG_PREFIX}/lib")
-link_directories("${CMAKE_CURRENT_SOURCE_DIR}/../isa-l/.libs")
+link_directories("${CMAKE_CURRENT_SOURCE_DIR}/../liberasurecode/src/.libs")
 
 
 
@@ -94,8 +94,8 @@ include_directories(
     ${BRPC_INCLUDE_PATH}
     ${LEVELDB_INCLUDE_PATH}
     ${THRIFT_INCLUDE_PATH}  # 添加 Thrift 头文件路径
-    ${PROJECT_SOURCE_DIR}/../isa-l/include
-    ${PROJECT_SOURCE_DIR}/../isa-l
+    ${PROJECT_SOURCE_DIR}/../liberasurecode/include
+    ${PROJECT_SOURCE_DIR}/../liberasurecode
 )
 
 # ==========================================================
@@ -113,7 +113,7 @@ set(DYNAMIC_LIB
     OpenSSL::Crypto
     dl
     z
-    isal
+    erasurecode
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

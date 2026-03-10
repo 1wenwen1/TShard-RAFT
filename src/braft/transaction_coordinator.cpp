@@ -119,9 +119,29 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
             if (!cntl.Failed() && response.success()) break;
             bthread_usleep(1000000);
         }
-        LOG(INFO) << "2PC Transaction " << tx_id << " Committed.";
+        // Notify coordinator shard to clean up coordinator-side pending entry (prevents memory leak).
+        {
+            CommitRequest self_commit;
+            self_commit.set_tx_id(tx_id);
+            self_commit.set_group_id(_node->node_id().group_id);
+            self_commit.set_peer_id(_node->node_id().peer_id.to_string());
+            std::string self_data;
+            self_commit.SerializeToString(&self_data);
+            _node->block_producer()->add_commit(self_data);
+        }
+        LOG(INFO) << "2PC Transaction " << tx_id << " Committed. Self-commit to group=" << _node->node_id().group_id << " is_leader=" << _node->is_leader();
     } else {
-        // 3. Send Abort
+        // Notify coordinator shard to refund sender (self-abort triggers coordinator-side rollback).
+        {
+            AbortRequest self_abort;
+            self_abort.set_tx_id(tx_id);
+            self_abort.set_group_id(_node->node_id().group_id);
+            self_abort.set_peer_id(_node->node_id().peer_id.to_string());
+            std::string self_data;
+            self_abort.SerializeToString(&self_data);
+            _node->block_producer()->add_abort(self_data);
+        }
+        // 3. Send Abort to participant
         AbortRequest abort_req;
         abort_req.set_tx_id(tx_id);
         abort_req.set_group_id(target_shard);

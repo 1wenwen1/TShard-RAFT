@@ -29,7 +29,7 @@ find_package(utf8_range CONFIG REQUIRED)
 
 # --- 2. Manually specify braft ---
 if(NOT DEFINED BRAFT_PATH)
-    set(BRAFT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../build/output")
+    set(BRAFT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../output")
 endif()
 
 message(STATUS "Using BRAFT_PATH: ${BRAFT_PATH}")
@@ -43,15 +43,19 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../isa-l)
 # --- 3. Manually specify brpc ---
 find_package(unofficial-brpc CONFIG REQUIRED)
 
-# --- Find ISA-L ---
-find_library(ISAL_LIB NAMES isal PATHS ${CMAKE_CURRENT_SOURCE_DIR}/../../../isa-l/.libs NO_DEFAULT_PATH)
-if (NOT ISAL_LIB)
-    find_library(ISAL_LIB NAMES isal)
+# --- Find STATIC liberasurecode ---
+set(ERASURECODE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../../liberasurecode/src/.libs/liberasurecode.a")
+if(NOT EXISTS ${ERASURECODE_LIB})
+    message(FATAL_ERROR "Static liberasurecode library not found at ${ERASURECODE_LIB}")
 endif()
-if (NOT ISAL_LIB)
-    message(FATAL_ERROR "ISA-L library not found")
-endif()
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../isa-l)
+
+# We also need to link Xorcode and liberasurecode_rs_vand which are dependencies
+set(XORCODE_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../../liberasurecode/src/builtin/xor_codes/.libs/libXorcode.a")
+set(RSVAND_LIB "${CMAKE_CURRENT_SOURCE_DIR}/../../../liberasurecode/src/builtin/rs_vand/.libs/liberasurecode_rs_vand.a")
+
+set(ERASURECODE_LIBS ${ERASURECODE_LIB} ${XORCODE_LIB} ${RSVAND_LIB})
+
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../../liberasurecode/include)
 
 # --- Protobuf Generation ---
 find_program(PROTOC_EXECUTABLE protoc PATHS "${VCPKG_ROOT}/tools/protobuf" NO_DEFAULT_PATH)
@@ -81,7 +85,7 @@ add_executable(transaction_server server.cpp ${PROTO_SRC} ${PROTO_HEADER})
 # --- Link Libraries ---
 set(COMMON_LIBS
     ${BRAFT_LIB}
-    ${ISAL_LIB}
+    ${ERASURECODE_LIBS}
     unofficial::brpc::brpc
     protobuf::libprotobuf
     leveldb::leveldb

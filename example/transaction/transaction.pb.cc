@@ -51,7 +51,8 @@ inline constexpr Transaction::Impl_::Impl_(
             &::google::protobuf::internal::fixed_address_empty_string,
             ::_pbi::ConstantInitialized()),
         amount_{::int64_t{0}},
-        nonce_{::uint64_t{0u}} {}
+        nonce_{::uint64_t{0u}},
+        start_timestamp_us_{::int64_t{0}} {}
 
 template <typename>
 PROTOBUF_CONSTEXPR Transaction::Transaction(::_pbi::ConstantInitialized)
@@ -591,6 +592,7 @@ const ::uint32_t
         PROTOBUF_FIELD_OFFSET(::transaction::Transaction, _impl_.payload_),
         PROTOBUF_FIELD_OFFSET(::transaction::Transaction, _impl_.sender_shard_),
         PROTOBUF_FIELD_OFFSET(::transaction::Transaction, _impl_.receiver_shard_),
+        PROTOBUF_FIELD_OFFSET(::transaction::Transaction, _impl_.start_timestamp_us_),
         0,
         1,
         2,
@@ -600,6 +602,7 @@ const ::uint32_t
         4,
         5,
         6,
+        9,
         PROTOBUF_FIELD_OFFSET(::transaction::BlockHeader, _impl_._has_bits_),
         PROTOBUF_FIELD_OFFSET(::transaction::BlockHeader, _internal_metadata_),
         ~0u,  // no _extensions_
@@ -828,24 +831,24 @@ const ::uint32_t
 
 static const ::_pbi::MigrationSchema
     schemas[] ABSL_ATTRIBUTE_SECTION_VARIABLE(protodesc_cold) = {
-        {0, 17, -1, sizeof(::transaction::Transaction)},
-        {26, 40, -1, sizeof(::transaction::BlockHeader)},
-        {46, 61, -1, sizeof(::transaction::Receipt)},
-        {68, 79, -1, sizeof(::transaction::PrepareRequest)},
-        {82, 92, -1, sizeof(::transaction::PrepareResponse)},
-        {94, 103, -1, sizeof(::transaction::CommitRequest)},
-        {104, 113, -1, sizeof(::transaction::CommitResponse)},
-        {114, 123, -1, sizeof(::transaction::AbortRequest)},
-        {124, 133, -1, sizeof(::transaction::AbortResponse)},
-        {134, 147, -1, sizeof(::transaction::Block)},
-        {152, 161, -1, sizeof(::transaction::SubmitTxRequest)},
-        {162, 172, -1, sizeof(::transaction::SubmitTxResponse)},
-        {174, 183, -1, sizeof(::transaction::AccountQueryRequest)},
-        {184, 194, -1, sizeof(::transaction::AccountQueryResponse)},
-        {196, 208, -1, sizeof(::transaction::StoreChunkRequest)},
-        {212, 222, -1, sizeof(::transaction::StoreChunkResponse)},
-        {224, 234, -1, sizeof(::transaction::GetChunkRequest)},
-        {236, 247, -1, sizeof(::transaction::GetChunkResponse)},
+        {0, 18, -1, sizeof(::transaction::Transaction)},
+        {28, 42, -1, sizeof(::transaction::BlockHeader)},
+        {48, 63, -1, sizeof(::transaction::Receipt)},
+        {70, 81, -1, sizeof(::transaction::PrepareRequest)},
+        {84, 94, -1, sizeof(::transaction::PrepareResponse)},
+        {96, 105, -1, sizeof(::transaction::CommitRequest)},
+        {106, 115, -1, sizeof(::transaction::CommitResponse)},
+        {116, 125, -1, sizeof(::transaction::AbortRequest)},
+        {126, 135, -1, sizeof(::transaction::AbortResponse)},
+        {136, 149, -1, sizeof(::transaction::Block)},
+        {154, 163, -1, sizeof(::transaction::SubmitTxRequest)},
+        {164, 174, -1, sizeof(::transaction::SubmitTxResponse)},
+        {176, 185, -1, sizeof(::transaction::AccountQueryRequest)},
+        {186, 196, -1, sizeof(::transaction::AccountQueryResponse)},
+        {198, 210, -1, sizeof(::transaction::StoreChunkRequest)},
+        {214, 224, -1, sizeof(::transaction::StoreChunkResponse)},
+        {226, 236, -1, sizeof(::transaction::GetChunkRequest)},
+        {238, 249, -1, sizeof(::transaction::GetChunkResponse)},
 };
 static const ::_pb::Message* const file_default_instances[] = {
     &::transaction::_Transaction_default_instance_._instance,
@@ -869,63 +872,64 @@ static const ::_pb::Message* const file_default_instances[] = {
 };
 const char descriptor_table_protodef_transaction_2eproto[] ABSL_ATTRIBUTE_SECTION_VARIABLE(
     protodesc_cold) = {
-    "\n\021transaction.proto\022\013transaction\"\257\001\n\013Tra"
+    "\n\021transaction.proto\022\013transaction\"\313\001\n\013Tra"
     "nsaction\022\r\n\005tx_id\030\001 \002(\t\022\016\n\006sender\030\002 \002(\t\022"
     "\020\n\010receiver\030\003 \002(\t\022\016\n\006amount\030\004 \002(\003\022\r\n\005non"
     "ce\030\005 \002(\004\022\021\n\tsignature\030\006 \001(\014\022\017\n\007payload\030\007"
     " \001(\014\022\024\n\014sender_shard\030\010 \002(\t\022\026\n\016receiver_s"
-    "hard\030\t \002(\t\"\200\001\n\013BlockHeader\022\016\n\006height\030\001 \002"
-    "(\003\022\023\n\013parent_hash\030\002 \002(\014\022\021\n\ttimestamp\030\003 \002"
-    "(\003\022\017\n\007tx_root\030\004 \002(\014\022\022\n\nstate_root\030\005 \002(\014\022"
-    "\024\n\014receipt_root\030\006 \002(\014\"\200\001\n\007Receipt\022\r\n\005tx_"
-    "id\030\001 \002(\t\022\016\n\006sender\030\002 \002(\t\022\020\n\010receiver\030\003 \002"
-    "(\t\022\016\n\006amount\030\004 \002(\003\022\022\n\nfrom_shard\030\005 \002(\t\022\020"
-    "\n\010to_shard\030\006 \002(\t\022\016\n\006status\030\007 \002(\010\"`\n\016Prep"
-    "areRequest\022\r\n\005tx_id\030\001 \002(\t\022$\n\002tx\030\002 \002(\0132\030."
-    "transaction.Transaction\022\031\n\021coordinator_s"
-    "hard\030\003 \002(\t\"0\n\017PrepareResponse\022\014\n\004vote\030\001 "
-    "\002(\010\022\017\n\007message\030\002 \001(\t\"\036\n\rCommitRequest\022\r\n"
-    "\005tx_id\030\001 \002(\t\"!\n\016CommitResponse\022\017\n\007succes"
-    "s\030\001 \002(\010\"\035\n\014AbortRequest\022\r\n\005tx_id\030\001 \002(\t\" "
-    "\n\rAbortResponse\022\017\n\007success\030\001 \002(\010\"\337\001\n\005Blo"
-    "ck\022(\n\006header\030\001 \002(\0132\030.transaction.BlockHe"
-    "ader\022%\n\003txs\030\002 \003(\0132\030.transaction.Transact"
-    "ion\022-\n\010prepares\030\003 \003(\0132\033.transaction.Prep"
-    "areRequest\022+\n\007commits\030\004 \003(\0132\032.transactio"
-    "n.CommitRequest\022)\n\006aborts\030\005 \003(\0132\031.transa"
-    "ction.AbortRequest\"7\n\017SubmitTxRequest\022$\n"
-    "\002tx\030\001 \002(\0132\030.transaction.Transaction\"4\n\020S"
-    "ubmitTxResponse\022\017\n\007success\030\001 \002(\010\022\017\n\007mess"
-    "age\030\002 \001(\t\"&\n\023AccountQueryRequest\022\017\n\007acco"
-    "unt\030\001 \002(\t\"6\n\024AccountQueryResponse\022\017\n\007bal"
-    "ance\030\001 \002(\003\022\r\n\005nonce\030\002 \002(\004\"h\n\021StoreChunkR"
-    "equest\022\024\n\014block_height\030\001 \002(\003\022\023\n\013chunk_in"
-    "dex\030\002 \002(\005\022\022\n\nchunk_data\030\003 \002(\014\022\024\n\014source_"
-    "shard\030\004 \002(\t\"6\n\022StoreChunkResponse\022\017\n\007suc"
-    "cess\030\001 \002(\010\022\017\n\007message\030\002 \001(\t\"<\n\017GetChunkR"
-    "equest\022\024\n\014block_height\030\001 \002(\003\022\023\n\013chunk_in"
-    "dex\030\002 \002(\005\"H\n\020GetChunkResponse\022\017\n\007success"
-    "\030\001 \002(\010\022\022\n\nchunk_data\030\002 \001(\014\022\017\n\007message\030\003 "
-    "\001(\t2\222\004\n\021BlockchainService\022G\n\010SubmitTx\022\034."
-    "transaction.SubmitTxRequest\032\035.transactio"
-    "n.SubmitTxResponse\022S\n\014QueryAccount\022 .tra"
-    "nsaction.AccountQueryRequest\032!.transacti"
-    "on.AccountQueryResponse\022M\n\nStoreChunk\022\036."
-    "transaction.StoreChunkRequest\032\037.transact"
-    "ion.StoreChunkResponse\022G\n\010GetChunk\022\034.tra"
-    "nsaction.GetChunkRequest\032\035.transaction.G"
-    "etChunkResponse\022D\n\007Prepare\022\033.transaction"
-    ".PrepareRequest\032\034.transaction.PrepareRes"
-    "ponse\022A\n\006Commit\022\032.transaction.CommitRequ"
-    "est\032\033.transaction.CommitResponse\022>\n\005Abor"
-    "t\022\031.transaction.AbortRequest\032\032.transacti"
-    "on.AbortResponseB\003\200\001\001"
+    "hard\030\t \002(\t\022\032\n\022start_timestamp_us\030\n \001(\003\"\200"
+    "\001\n\013BlockHeader\022\016\n\006height\030\001 \002(\003\022\023\n\013parent"
+    "_hash\030\002 \002(\014\022\021\n\ttimestamp\030\003 \002(\003\022\017\n\007tx_roo"
+    "t\030\004 \002(\014\022\022\n\nstate_root\030\005 \002(\014\022\024\n\014receipt_r"
+    "oot\030\006 \002(\014\"\200\001\n\007Receipt\022\r\n\005tx_id\030\001 \002(\t\022\016\n\006"
+    "sender\030\002 \002(\t\022\020\n\010receiver\030\003 \002(\t\022\016\n\006amount"
+    "\030\004 \002(\003\022\022\n\nfrom_shard\030\005 \002(\t\022\020\n\010to_shard\030\006"
+    " \002(\t\022\016\n\006status\030\007 \002(\010\"`\n\016PrepareRequest\022\r"
+    "\n\005tx_id\030\001 \002(\t\022$\n\002tx\030\002 \002(\0132\030.transaction."
+    "Transaction\022\031\n\021coordinator_shard\030\003 \002(\t\"0"
+    "\n\017PrepareResponse\022\014\n\004vote\030\001 \002(\010\022\017\n\007messa"
+    "ge\030\002 \001(\t\"\036\n\rCommitRequest\022\r\n\005tx_id\030\001 \002(\t"
+    "\"!\n\016CommitResponse\022\017\n\007success\030\001 \002(\010\"\035\n\014A"
+    "bortRequest\022\r\n\005tx_id\030\001 \002(\t\" \n\rAbortRespo"
+    "nse\022\017\n\007success\030\001 \002(\010\"\337\001\n\005Block\022(\n\006header"
+    "\030\001 \002(\0132\030.transaction.BlockHeader\022%\n\003txs\030"
+    "\002 \003(\0132\030.transaction.Transaction\022-\n\010prepa"
+    "res\030\003 \003(\0132\033.transaction.PrepareRequest\022+"
+    "\n\007commits\030\004 \003(\0132\032.transaction.CommitRequ"
+    "est\022)\n\006aborts\030\005 \003(\0132\031.transaction.AbortR"
+    "equest\"7\n\017SubmitTxRequest\022$\n\002tx\030\001 \002(\0132\030."
+    "transaction.Transaction\"4\n\020SubmitTxRespo"
+    "nse\022\017\n\007success\030\001 \002(\010\022\017\n\007message\030\002 \001(\t\"&\n"
+    "\023AccountQueryRequest\022\017\n\007account\030\001 \002(\t\"6\n"
+    "\024AccountQueryResponse\022\017\n\007balance\030\001 \002(\003\022\r"
+    "\n\005nonce\030\002 \002(\004\"h\n\021StoreChunkRequest\022\024\n\014bl"
+    "ock_height\030\001 \002(\003\022\023\n\013chunk_index\030\002 \002(\005\022\022\n"
+    "\nchunk_data\030\003 \002(\014\022\024\n\014source_shard\030\004 \002(\t\""
+    "6\n\022StoreChunkResponse\022\017\n\007success\030\001 \002(\010\022\017"
+    "\n\007message\030\002 \001(\t\"<\n\017GetChunkRequest\022\024\n\014bl"
+    "ock_height\030\001 \002(\003\022\023\n\013chunk_index\030\002 \002(\005\"H\n"
+    "\020GetChunkResponse\022\017\n\007success\030\001 \002(\010\022\022\n\nch"
+    "unk_data\030\002 \001(\014\022\017\n\007message\030\003 \001(\t2\222\004\n\021Bloc"
+    "kchainService\022G\n\010SubmitTx\022\034.transaction."
+    "SubmitTxRequest\032\035.transaction.SubmitTxRe"
+    "sponse\022S\n\014QueryAccount\022 .transaction.Acc"
+    "ountQueryRequest\032!.transaction.AccountQu"
+    "eryResponse\022M\n\nStoreChunk\022\036.transaction."
+    "StoreChunkRequest\032\037.transaction.StoreChu"
+    "nkResponse\022G\n\010GetChunk\022\034.transaction.Get"
+    "ChunkRequest\032\035.transaction.GetChunkRespo"
+    "nse\022D\n\007Prepare\022\033.transaction.PrepareRequ"
+    "est\032\034.transaction.PrepareResponse\022A\n\006Com"
+    "mit\022\032.transaction.CommitRequest\032\033.transa"
+    "ction.CommitResponse\022>\n\005Abort\022\031.transact"
+    "ion.AbortRequest\032\032.transaction.AbortResp"
+    "onseB\003\200\001\001"
 };
 static ::absl::once_flag descriptor_table_transaction_2eproto_once;
 PROTOBUF_CONSTINIT const ::_pbi::DescriptorTable descriptor_table_transaction_2eproto = {
     false,
     false,
-    2021,
+    2049,
     descriptor_table_protodef_transaction_2eproto,
     "transaction.proto",
     &descriptor_table_transaction_2eproto_once,
@@ -991,9 +995,9 @@ Transaction::Transaction(
                offsetof(Impl_, amount_),
            reinterpret_cast<const char *>(&from._impl_) +
                offsetof(Impl_, amount_),
-           offsetof(Impl_, nonce_) -
+           offsetof(Impl_, start_timestamp_us_) -
                offsetof(Impl_, amount_) +
-               sizeof(Impl_::nonce_));
+               sizeof(Impl_::start_timestamp_us_));
 
   // @@protoc_insertion_point(copy_constructor:transaction.Transaction)
 }
@@ -1014,9 +1018,9 @@ inline void Transaction::SharedCtor(::_pb::Arena* arena) {
   ::memset(reinterpret_cast<char *>(&_impl_) +
                offsetof(Impl_, amount_),
            0,
-           offsetof(Impl_, nonce_) -
+           offsetof(Impl_, start_timestamp_us_) -
                offsetof(Impl_, amount_) +
-               sizeof(Impl_::nonce_));
+               sizeof(Impl_::start_timestamp_us_));
 }
 Transaction::~Transaction() {
   // @@protoc_insertion_point(destructor:transaction.Transaction)
@@ -1072,15 +1076,15 @@ const ::google::protobuf::internal::ClassData* Transaction::GetClassData() const
   return _class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<4, 9, 0, 85, 2> Transaction::_table_ = {
+const ::_pbi::TcParseTable<4, 10, 0, 85, 2> Transaction::_table_ = {
   {
     PROTOBUF_FIELD_OFFSET(Transaction, _impl_._has_bits_),
     0, // no _extensions_
-    9, 120,  // max_field_number, fast_idx_mask
+    10, 120,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294966784,  // skipmap
+    4294966272,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    9,  // num_field_entries
+    10,  // num_field_entries
     0,  // num_aux_entries
     offsetof(decltype(_table_), field_names),  // no aux_entries
     _class_data_.base(),
@@ -1118,7 +1122,9 @@ const ::_pbi::TcParseTable<4, 9, 0, 85, 2> Transaction::_table_ = {
     // required string receiver_shard = 9;
     {::_pbi::TcParser::FastSS1,
      {74, 6, 0, PROTOBUF_FIELD_OFFSET(Transaction, _impl_.receiver_shard_)}},
-    {::_pbi::TcParser::MiniParse, {}},
+    // optional int64 start_timestamp_us = 10;
+    {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(Transaction, _impl_.start_timestamp_us_), 9>(),
+     {80, 9, 0, PROTOBUF_FIELD_OFFSET(Transaction, _impl_.start_timestamp_us_)}},
     {::_pbi::TcParser::MiniParse, {}},
     {::_pbi::TcParser::MiniParse, {}},
     {::_pbi::TcParser::MiniParse, {}},
@@ -1154,6 +1160,9 @@ const ::_pbi::TcParseTable<4, 9, 0, 85, 2> Transaction::_table_ = {
     // required string receiver_shard = 9;
     {PROTOBUF_FIELD_OFFSET(Transaction, _impl_.receiver_shard_), _Internal::kHasBitsOffset + 6, 0,
     (0 | ::_fl::kFcOptional | ::_fl::kRawString | ::_fl::kRepAString)},
+    // optional int64 start_timestamp_us = 10;
+    {PROTOBUF_FIELD_OFFSET(Transaction, _impl_.start_timestamp_us_), _Internal::kHasBitsOffset + 9, 0,
+    (0 | ::_fl::kFcOptional | ::_fl::kInt64)},
   }},
   // no aux_entries
   {{
@@ -1199,7 +1208,11 @@ PROTOBUF_NOINLINE void Transaction::Clear() {
     }
   }
   _impl_.amount_ = ::int64_t{0};
-  _impl_.nonce_ = ::uint64_t{0u};
+  if (cached_has_bits & 0x00000300u) {
+    ::memset(&_impl_.nonce_, 0, static_cast<::size_t>(
+        reinterpret_cast<char*>(&_impl_.start_timestamp_us_) -
+        reinterpret_cast<char*>(&_impl_.nonce_)) + sizeof(_impl_.start_timestamp_us_));
+  }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
 }
@@ -1286,6 +1299,13 @@ PROTOBUF_NOINLINE void Transaction::Clear() {
             target = stream->WriteStringMaybeAliased(9, _s, target);
           }
 
+          // optional int64 start_timestamp_us = 10;
+          if (cached_has_bits & 0x00000200u) {
+            target = ::google::protobuf::internal::WireFormatLite::
+                WriteInt64ToArrayWithField<10>(
+                    stream, this_._internal_start_timestamp_us(), target);
+          }
+
           if (PROTOBUF_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
             target =
                 ::_pbi::WireFormat::InternalSerializeUnknownFieldsToArray(
@@ -1364,6 +1384,13 @@ PROTOBUF_NOINLINE void Transaction::Clear() {
                   this_._internal_nonce());
             }
           }
+           {
+            // optional int64 start_timestamp_us = 10;
+            if (cached_has_bits & 0x00000200u) {
+              total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(
+                  this_._internal_start_timestamp_us());
+            }
+          }
           return this_.MaybeComputeUnknownFieldsSize(total_size,
                                                      &this_._impl_._cached_size_);
         }
@@ -1403,8 +1430,13 @@ void Transaction::MergeImpl(::google::protobuf::MessageLite& to_msg, const ::goo
       _this->_impl_.amount_ = from._impl_.amount_;
     }
   }
-  if (cached_has_bits & 0x00000100u) {
-    _this->_impl_.nonce_ = from._impl_.nonce_;
+  if (cached_has_bits & 0x00000300u) {
+    if (cached_has_bits & 0x00000100u) {
+      _this->_impl_.nonce_ = from._impl_.nonce_;
+    }
+    if (cached_has_bits & 0x00000200u) {
+      _this->_impl_.start_timestamp_us_ = from._impl_.start_timestamp_us_;
+    }
   }
   _this->_impl_._has_bits_[0] |= cached_has_bits;
   _this->_internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(from._internal_metadata_);
@@ -1440,8 +1472,8 @@ void Transaction::InternalSwap(Transaction* PROTOBUF_RESTRICT other) {
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.sender_shard_, &other->_impl_.sender_shard_, arena);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.receiver_shard_, &other->_impl_.receiver_shard_, arena);
   ::google::protobuf::internal::memswap<
-      PROTOBUF_FIELD_OFFSET(Transaction, _impl_.nonce_)
-      + sizeof(Transaction::_impl_.nonce_)
+      PROTOBUF_FIELD_OFFSET(Transaction, _impl_.start_timestamp_us_)
+      + sizeof(Transaction::_impl_.start_timestamp_us_)
       - PROTOBUF_FIELD_OFFSET(Transaction, _impl_.amount_)>(
           reinterpret_cast<char*>(&_impl_.amount_),
           reinterpret_cast<char*>(&other->_impl_.amount_));

@@ -17,6 +17,8 @@ message Transaction {
     // For cross-shard routing
     required string sender_shard = 8;
     required string receiver_shard = 9;
+    // To record latency
+    optional int64 start_timestamp_us = 10;
 }
 
 message BlockHeader {
@@ -49,6 +51,7 @@ message PrepareRequest {
 message PrepareResponse {
     required bool vote = 1; // true = YES, false = NO
     optional string message = 2;
+    optional int64 server_latency_us = 3;
 }
 
 message CommitRequest {
@@ -84,6 +87,7 @@ message SubmitTxRequest {
 message SubmitTxResponse {
     required bool success = 1;
     optional string message = 2;
+    optional int64 server_latency_us = 3;
 }
 
 message AccountQueryRequest {
@@ -107,6 +111,7 @@ message StoreChunkRequest {
 message StoreChunkResponse {
     required bool success = 1;
     optional string message = 2;
+    optional int64 server_latency_us = 3;
 }
 
 message GetChunkRequest {

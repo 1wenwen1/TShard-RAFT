@@ -1,99 +1,75 @@
 #include "braft/erasure_coder.h"
+#include <butil/logging.h>
+#include <erasurecode/erasurecode.h>
 
 namespace braft {
 
 ErasureCoder::ErasureCoder(int k, int m) : _k(k), _m(m) {
-    _encode_matrix = (unsigned char*)malloc((_k + _m) * _k);
-    _g_tbls = (unsigned char*)malloc(_k * _m * 32);
-    gf_gen_cauchy1_matrix(_encode_matrix, _k + _m, _k);
-    ec_init_tables(_k, _m, &_encode_matrix[_k * _k], _g_tbls);
+    struct ec_args args = {
+        .k = k,
+        .m = m,
+        .w = 8,
+        .hd = m,
+        .ct = CHKSUM_NONE
+    };
+    _desc = liberasurecode_instance_create(EC_BACKEND_LIBERASURECODE_RS_VAND, &args);
+    if (_desc < 0) {
+        LOG(ERROR) << "Failed to create liberasurecode instance";
+    }
 }
 
 ErasureCoder::~ErasureCoder() {
-    free(_encode_matrix);
-    free(_g_tbls);
+    if (_desc >= 0) {
+        liberasurecode_instance_destroy(_desc);
+    }
 }
 
-void ErasureCoder::encode_internal(unsigned char** inputs, unsigned char** outputs, int len) {
-    ec_encode_data(len, _k, _m, _g_tbls, inputs, outputs);
-}
-
-// The actual logic of encoding data into chunks
-// Not yet carefully reviewed, hopefully no bugs here
 bool ErasureCoder::encode(const std::string& data, std::vector<std::string>& chunks) {
-    if (data.empty()) return false;
+    if (data.empty() || _desc < 0) return false;
+    char **fragments = NULL;
+    int num_fragments = 0;
+    uint64_t fragment_len = 0;
     
-    size_t total_size = data.size();
-    size_t chunk_size = (total_size + _k - 1) / _k;
-    if (chunk_size == 0) chunk_size = 1;
+    // liberasurecode_encode takes (desc, orig_data, data_len, encoded_data, encoded_parity, fragment_len)
+    char **encoded_data = NULL;
+    char **encoded_parity = NULL;
 
-    chunks.resize(_k + _m);
-    std::vector<unsigned char*> inputs(_k);
-    std::vector<unsigned char*> outputs(_m);
-    
+    int rc = liberasurecode_encode(_desc, (const char*)data.data(), data.size(), &encoded_data, &encoded_parity, &fragment_len);
+    if (rc != 0) {
+        LOG(ERROR) << "liberasurecode encode failed, rc=" << rc;
+        return false;
+    }
+    num_fragments = _k + _m;
+    chunks.resize(num_fragments);
     for (int i = 0; i < _k; ++i) {
-        chunks[i].resize(chunk_size, 0); 
-        size_t start = i * chunk_size;
-        if (start < total_size) {
-            size_t len = std::min(chunk_size, total_size - start);
-            memcpy(&chunks[i][0], data.data() + start, len);
-        }
-        inputs[i] = (unsigned char*)chunks[i].data();
+        chunks[i].assign(encoded_data[i], fragment_len);
     }
-    
     for (int i = 0; i < _m; ++i) {
-        chunks[_k + i].resize(chunk_size);
-        outputs[i] = (unsigned char*)chunks[_k + i].data();
+        chunks[_k + i].assign(encoded_parity[i], fragment_len);
     }
     
-    encode_internal(inputs.data(), outputs.data(), chunk_size);
+    liberasurecode_encode_cleanup(_desc, encoded_data, encoded_parity);
     return true;
 }
 
 bool ErasureCoder::decode(const std::vector<std::string>& chunks, const std::vector<int>& chunk_indices, int chunk_size, std::string& output_data) {
-    if (chunks.size() < (size_t)_k || chunks.size() != chunk_indices.size()) return false;
-
-    unsigned char* decode_matrix = (unsigned char*)malloc(_k * _k);
-    unsigned char* invert_matrix = (unsigned char*)malloc(_k * _k);
-    unsigned char* decode_tbls = (unsigned char*)malloc(_k * _k * 32);
-    
-    for (int i = 0; i < _k; i++) {
-        int idx = chunk_indices[i];
-        memcpy(decode_matrix + i * _k, _encode_matrix + idx * _k, _k);
+    if (_desc < 0 || chunks.size() < (size_t)_k) return false;
+    int num_fragments = chunks.size();
+    std::vector<char*> inputs(num_fragments);
+    for (int i = 0; i < num_fragments; ++i) {
+        inputs[i] = (char*)chunks[i].data();
     }
-
-    if (gf_invert_matrix(decode_matrix, invert_matrix, _k) < 0) {
-        free(decode_matrix);
-        free(invert_matrix);
-        free(decode_tbls);
+    char *out_data = NULL;
+    uint64_t out_data_len = 0;
+    
+    // decode signature: liberasurecode_decode(desc, fragments, num_fragments, fragment_len, force_metadata_check, out_data, out_data_len)
+    int rc = liberasurecode_decode(_desc, inputs.data(), num_fragments, chunk_size, 1, &out_data, &out_data_len);
+    if (rc != 0) {
+        LOG(ERROR) << "liberasurecode decode failed, rc=" << rc;
         return false;
     }
-
-    ec_init_tables(_k, _k, invert_matrix, decode_tbls);
-
-    std::vector<unsigned char*> inputs(_k);
-    std::vector<unsigned char*> outputs(_k);
-    std::vector<std::string> recovered_chunks(_k);
-
-    for (int i = 0; i < _k; i++) {
-        inputs[i] = (unsigned char*)chunks[i].data();
-    }
-    
-    for (int i = 0; i < _k; i++) {
-        recovered_chunks[i].resize(chunk_size);
-        outputs[i] = (unsigned char*)recovered_chunks[i].data();
-    }
-
-    ec_encode_data(chunk_size, _k, _k, decode_tbls, inputs.data(), outputs.data());
-
-    output_data.clear();
-    for (int i = 0; i < _k; i++) {
-        output_data += recovered_chunks[i];
-    }
-
-    free(decode_matrix);
-    free(invert_matrix);
-    free(decode_tbls);
+    output_data.assign(out_data, out_data_len);
+    liberasurecode_decode_cleanup(_desc, out_data);
     return true;
 }
 

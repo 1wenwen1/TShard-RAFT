@@ -1,5 +1,5 @@
 #!/bin/bash
-SHARD_NUM=${1:-2}
+SHARD_NUM=${1:-3}
 NODE_PER_SHARD=${2:-3}
 BASE_PORT=${3:-8100}
 ACCOUNT_NUM=${4:-10}
@@ -15,10 +15,11 @@ BLOCK_INTERVAL=${BLOCK_INTERVAL:-5000}
 MAX_ITEMS_PER_BLOCK=${MAX_ITEMS_PER_BLOCK:-1000}
 
 # Client Parameters
-CLIENT_THREAD_NUM=${CLIENT_THREAD_NUM:-40}
+CLIENT_THREAD_NUM=${CLIENT_THREAD_NUM:-1000}
 THINK_TIME_US=${THINK_TIME_US:-500}
 USE_BTHREAD=${USE_BTHREAD:-true}
 TIMEOUT_MS=${TIMEOUT_MS:-5000}
+CROSS_SHARD_RATIO=${CROSS_SHARD_RATIO:-50}
 # =====================================
 
 BUILD_DIR=$(pwd)
@@ -80,7 +81,7 @@ for (( s=1; s<=SHARD_NUM; s++ )); do
         nohup ${BUILD_DIR}/transaction_server \
             -port=${PORT} -ip=${ADDRESS} \
             -conf="${SHARD_CONF}" \
-            -enable_ec=true -peer_conf="${SHARD_CONFS[$SHARD_NAME]}" \
+            -enable_ec=false -peer_conf="${SHARD_CONFS[$SHARD_NAME]}" \
             -all_conf="${ALL_CONF}" \
             -initial_account_num=${ACCOUNT_NUM} \
             -data_path=./data \
@@ -97,8 +98,8 @@ for (( s=1; s<=SHARD_NUM; s++ )); do
     done
 done
 
-echo "Waiting for 25s for leader election..."
-sleep 25
+echo "Waiting for 2s for leader election..."
+sleep 2
 
 echo "=== Experiment Started ==="
 echo "Shards: $SHARD_NUM"
@@ -117,6 +118,7 @@ nohup ${BUILD_DIR}/transaction_client \
     -account_num=${ACCOUNT_NUM} \
     -shard_num=${SHARD_NUM} \
     -timeout_ms=${TIMEOUT_MS} \
+    -cross_shard_ratio=${CROSS_SHARD_RATIO} \
     > ${RUNTIME_DIR}/client_transparent.log 2>&1 &
 
 echo "Client running. Waiting for ${DURATION_SEC} seconds..."

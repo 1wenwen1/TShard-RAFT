@@ -502,9 +502,14 @@ int NodeImpl::bootstrap(const BootstrapOptions& options) {
 
 int NodeImpl::init(const NodeOptions& options) {
     _options = options;
-    if (options.ec_k != -1 && options.ec_m != -1) {
+    if (options.enable_ec) {
+        if (options.ec_k != -1 && options.ec_m != -1) {
+            delete _ec_manager;
+            _ec_manager = new ECManager(options.ec_k, options.ec_m);
+        }
+    } else {
         delete _ec_manager;
-        _ec_manager = new ECManager(options.ec_k, options.ec_m);
+        _ec_manager = NULL;
     }
     // _ec_manager->init(this); moved below
     _block_producer->init(this, options.block_interval, options.max_items_per_block);
@@ -594,7 +599,7 @@ int NodeImpl::init(const NodeOptions& options) {
         return -1;
     }
 
-    _ec_manager->init(this, _ballot_box);
+    if (_ec_manager) { _ec_manager->init(this, _ballot_box); }
 
     // snapshot storage init and load
     // NOTE: snapshot maybe discard entries when snapshot saved but not discard entries.
@@ -3790,14 +3795,14 @@ void SnapshotTimer::run() {
 // Instantiate ec_manager for each node, store and get chunk requests through ec_manager
 void NodeImpl::handle_store_chunk_request(brpc::Controller* controller, const braft::StoreChunkRequest* request, braft::StoreChunkResponse* response, google::protobuf::Closure* done) {
     brpc::ClosureGuard done_guard(done);
-    _ec_manager->store_chunk(request->block_height(), request->chunk_index(), request->chunk_data());
+    if (_ec_manager) _ec_manager->store_chunk(request->block_height(), request->chunk_index(), request->chunk_data());
     response->set_success(true);
 }
 
 // get chunk stored in ec_manager by block height and chunk index
 void NodeImpl::handle_get_chunk_request(brpc::Controller* controller, const braft::GetChunkRequest* request, braft::GetChunkResponse* response, google::protobuf::Closure* done) {
     brpc::ClosureGuard done_guard(done);
-    std::string data = _ec_manager->get_chunk(request->block_height(), request->chunk_index());
+    std::string data = (_ec_manager ? _ec_manager->get_chunk(request->block_height(), request->chunk_index()) : "");
     if (!data.empty()) {
         response->set_success(true);
         response->set_chunk_data(data);
