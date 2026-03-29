@@ -21,6 +21,7 @@ struct CoordinatorArgs {
     std::string tx_data;
     std::string target_shard;
     std::string peer_conf;
+    TransactionCoordinator::TransactionDoneCallback done_cb;
 };
 
 // Thread function for the transaction coordinator
@@ -28,14 +29,24 @@ struct CoordinatorArgs {
 // can only accept void* as argument and return void*
 static void* coordinator_thread(void* arg) {
     CoordinatorArgs* args = (CoordinatorArgs*)arg;
-    args->coordinator->run_coordinator(args->tx_id, args->tx_data, args->target_shard, args->peer_conf);
+    args->coordinator->run_coordinator(
+        args->tx_id,
+        args->tx_data,
+        args->target_shard,
+        args->peer_conf,
+        args->done_cb         
+    );
     delete args;
     return NULL;
 }
 
 // Start the transaction coordinator thread
-void TransactionCoordinator::start(const std::string& tx_id, const std::string& tx_data, const std::string& target_shard, const std::string& peer_conf) {
-    CoordinatorArgs* args = new CoordinatorArgs{this, tx_id, tx_data, target_shard, peer_conf};
+void TransactionCoordinator::start(const std::string& tx_id,
+                                   const std::string& tx_data,
+                                   const std::string& target_shard,
+                                   const std::string& peer_conf,
+                                   const TransactionDoneCallback& done_cb) {
+    CoordinatorArgs* args = new CoordinatorArgs{this, tx_id, tx_data, target_shard, peer_conf, done_cb};
     bthread_t tid;
     if (bthread_start_background(&tid, NULL, coordinator_thread, args) != 0) {
         LOG(ERROR) << "Fail to start coordinator thread";
@@ -44,7 +55,7 @@ void TransactionCoordinator::start(const std::string& tx_id, const std::string& 
 }
 
 // The main logic of the transaction coordinator
-void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_data, std::string target_shard, std::string peer_conf) {
+void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_data, std::string target_shard, std::string peer_conf, const TransactionDoneCallback& done_cb) {
     // 1. Send Prepare
     PrepareRequest prepare_req;
     prepare_req.set_tx_id(tx_id);
@@ -52,7 +63,9 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
     prepare_req.set_tx_data(tx_data);
     prepare_req.set_coordinator_shard(_node->node_id().group_id);
 
+    int64_t start_ts = butil::gettimeofday_us();
     bool prepare_ok = false;
+    bool success = false;
     while (true) {
         PeerId leader;
         // Select leader for the target shard
@@ -129,6 +142,7 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
             self_commit.SerializeToString(&self_data);
             _node->block_producer()->add_commit(self_data);
         }
+        success = true;
         LOG(INFO) << "2PC Transaction " << tx_id << " Committed. Self-commit to group=" << _node->node_id().group_id << " is_leader=" << _node->is_leader();
     } else {
         // Notify coordinator shard to refund sender (self-abort triggers coordinator-side rollback).
@@ -165,7 +179,12 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
             if (!cntl.Failed() && response.success()) break;
             bthread_usleep(1000000);
         }
+        success = false;
         LOG(ERROR) << "2PC Transaction " << tx_id << " Aborted.";
+    }
+    int64_t done_ts = butil::gettimeofday_us();
+    if (done_cb) {
+        done_cb(tx_id, success, done_ts);
     }
 }
 
