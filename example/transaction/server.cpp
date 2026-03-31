@@ -428,16 +428,9 @@ private:
     void process_block(const Block& block) {
         std::unique_lock<std::mutex> lock(_mutex);
         _block_height.store(block.header().height());
-        
-        // LOG(INFO) << "Processing Block Height: " << _block_height 
-        //           << " Txs: " << block.txs_size() 
-        //           << " Prepares: " << block.prepares_size()
-        //           << " Commits: " << block.commits_size()
-        //           << " Aborts: " << block.aborts_size();
 
         // 1. Process Prepares (Participant)
         for (const auto& req : block.prepares()) {
-            // LOG(INFO) << "  [2PC] Prepare " << req.tx_id() << " from " << req.coordinator_shard();
             _pending_2pc_txs[req.tx_id()] = req.tx();
         }
 
@@ -447,10 +440,21 @@ private:
                 Transaction tx = _pending_2pc_txs[req.tx_id()];
                 _accounts[tx.receiver()].balance += tx.amount();
                 _pending_2pc_txs.erase(req.tx_id());
-                // LOG(INFO) << "  [2PC] Commit " << req.tx_id() << ". Credited " << tx.amount() << " to " << tx.receiver()
-                        //   << ". New Balance: " << _accounts[tx.receiver()].balance;
+
+                // Here we record cross-shard latency
+                if (tx.has_start_timestamp_us()) {
+                    int64_t now_us = butil::gettimeofday_us();
+                    int64_t latency_us = now_us - tx.start_timestamp_us();
+                    LOG(INFO) << "E2E-Latency cross-commit tx=" << req.tx_id()
+                            << " shard=" << FLAGS_group
+                            << " Latency=" << latency_us << "us";
+                }
+
+                LOG(INFO) << "  [2PC] Commit " << req.tx_id()
+                        << ". Credited " << tx.amount() << " to " << tx.receiver()
+                        << ". New Balance: " << _accounts[tx.receiver()].balance;
             } else {
-                // LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
+                LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
             }
         }
 
@@ -458,31 +462,20 @@ private:
         for (const auto& req : block.aborts()) {
             if (_pending_2pc_txs.count(req.tx_id())) {
                 _pending_2pc_txs.erase(req.tx_id());
-                // LOG(INFO) << "  [2PC] Abort " << req.tx_id();
+                LOG(INFO) << "  [2PC] Abort " << req.tx_id();
             }
         }
 
-        // before tx loop:
-        int sample_counter = 0;
-
         // 4. Process Transactions (Coordinator)
         for (const auto& tx : block.txs()) {
-            // if (tx.nonce() != _accounts[tx.sender()].nonce) {
-            //     LOG(WARNING) << "  [Tx] Failed: Invalid nonce " << tx.sender();
-            //     continue;
-            // }
             if (_accounts[tx.sender()].balance < tx.amount()) {
-                // LOG(WARNING) << "  [Tx] Failed: Insufficient funds " << tx.sender();
                 continue;
             }
-            
+
             _accounts[tx.sender()].balance -= tx.amount();
-            // _accounts[tx.sender()].nonce++;
 
             if (tx.receiver_shard() == FLAGS_group) {
                 _accounts[tx.receiver()].balance += tx.amount();
-                LOG(INFO) << "  [Tx] Intra-shard transfer " << tx.amount() 
-                          << " from " << tx.sender() << " to " << tx.receiver();
                 if (tx.has_start_timestamp_us()) {
                     int64_t now_us = butil::gettimeofday_us();
                     int64_t latency_us = now_us - tx.start_timestamp_us();
@@ -490,32 +483,19 @@ private:
                             << " shard=" << FLAGS_group
                             << " Latency=" << latency_us << "us";
                 }
-            
             } else {
-                LOG(INFO) << "  [Tx] Cross-shard transfer " << tx.amount() 
-                          << " from " << tx.sender() << " to " << tx.receiver() 
-                          << " on shard " << tx.receiver_shard() << ". Starting 2PC.";
-                
-                std::string tx_data;
-                tx.SerializeToString(&tx_data);
-                std::string target_conf = FLAGS_peer_conf; 
-                if (_shard_confs.count(tx.receiver_shard())) { 
-                    target_conf = _shard_confs[tx.receiver_shard()]; 
-                } 
-                _node->transaction_coordinator()->start(
-                    tx.tx_id(), tx_data, tx.receiver_shard(), target_conf,
-                    [start_ts = tx.start_timestamp_us(), tx_id = tx.tx_id(), from_shard = FLAGS_group, to_shard = tx.receiver_shard()]
-                    (const std::string& rtx_id, bool success, int64_t done_ts) {
-                        if (!success) return;
-                        int64_t latency_us = done_ts - start_ts;
-                        LOG(INFO) << "E2E-Latency cross tx=" << tx_id
-                                  << " from=" << from_shard
-                                  << " to=" << to_shard
-                                  << " Latency=" << latency_us << "us";
-                    });
+                // For cross-shard transactions, start 2PC as coordinator
+                if(is_leader()) {
+                    std::string tx_data;
+                    tx.SerializeToString(&tx_data);
+                    std::string target_conf = FLAGS_peer_conf;
+                    if (_shard_confs.count(tx.receiver_shard())) {
+                        target_conf = _shard_confs[tx.receiver_shard()];
+                    }
+                    _node->transaction_coordinator()->start(tx.tx_id(), tx_data, tx.receiver_shard(), target_conf);
+                }
+            }
         }
-    }
-
     }
     void on_prepare(const braft::PrepareRequest& request, braft::PrepareResponse* response, google::protobuf::Closure* done) override {
         brpc::ClosureGuard done_guard(done);
@@ -607,7 +587,7 @@ public:
         Transaction tx = request->tx();
         tx.set_start_timestamp_us(recv_us);
         // keep original behavior: add to mempool and count qps
-        _fsm->add_to_mempool(request->tx());
+        _fsm->add_to_mempool(tx);
         response->set_success(true);
         g_server_latency << 1;
     }

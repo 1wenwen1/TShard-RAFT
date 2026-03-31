@@ -10,7 +10,10 @@ OUTPUT_DIR = f'{BASE_DIR}/runtime_stats'
 
 def extract_latencies_us(file_path):
     latency_pattern = re.compile(r'Latency=(\d+)us')
-    latencies = []
+    latencies = {
+        'intra': [],
+        'cross': [],
+    }
 
     if not os.path.exists(file_path):
         return latencies
@@ -20,8 +23,15 @@ def extract_latencies_us(file_path):
             if 'E2E-Latency' not in line:
                 continue
             match = latency_pattern.search(line)
-            if match:
-                latencies.append(int(match.group(1)))
+            if not match:
+                continue
+            value = int(match.group(1))
+            if 'E2E-Latency intra' in line or 'intra-commit' in line:
+                latencies['intra'].append(value)
+            elif 'E2E-Latency cross' in line:
+                latencies['cross'].append(value)
+            else:
+                latencies['intra'].append(value)
     return latencies
 
 
@@ -68,10 +78,13 @@ def plot_shard_by_nodes(shard_id, selected_node=None):
         node_latencies[node_id] = latencies
         print(f'  - Node{node_id}: {file_path} -> {len(latencies)} 条')
 
-    all_latencies = []
+    all_intra = []
+    all_cross = []
     for arr in node_latencies.values():
-        all_latencies.extend(arr)
+        all_intra.extend(arr['intra'])
+        all_cross.extend(arr['cross'])
 
+    all_latencies = all_intra + all_cross
     if not all_latencies:
         print(f'未在 {shard_name} 提取到任何数据。\n')
         return
@@ -80,25 +93,33 @@ def plot_shard_by_nodes(shard_id, selected_node=None):
     median_lat = statistics.median(all_latencies)
     p99_lat = pctl(all_latencies, 0.99)
 
-    print(f'==> {shard_name} 总样本数: {len(all_latencies)}')
+    print(f'==> {shard_name} 总样本数: {len(all_latencies)} (intra={len(all_intra)}, cross={len(all_cross)})')
     print(f'==> {shard_name} Mean={mean_lat:.0f}us, P50={median_lat:.0f}us, P99={p99_lat:.0f}us')
 
     plt.figure(figsize=(14, 7))
 
-    for node_id in node_latencies:
-        latencies = node_latencies[node_id]
-        if not latencies:
-            continue
-
-        x_axis = range(len(latencies))
-        sample_rate = max(1, len(latencies) // 10000)
+    if all_intra:
+        x_intra = range(len(all_intra))
+        sample_rate = max(1, len(all_intra) // 10000)
         plt.scatter(
-            list(x_axis)[::sample_rate],
-            latencies[::sample_rate],
+            list(x_intra)[::sample_rate],
+            all_intra[::sample_rate],
             alpha=0.35,
             s=4,
-            color=node_colors.get(node_id, '#000000'),
-            label=f'Node{node_id} (n={len(latencies)}, sample 1/{sample_rate})',
+            color='blue',
+            label=f'intra (n={len(all_intra)}, sample 1/{sample_rate})',
+        )
+
+    if all_cross:
+        x_cross = range(len(all_cross))
+        sample_rate = max(1, len(all_cross) // 10000)
+        plt.scatter(
+            list(x_cross)[::sample_rate],
+            all_cross[::sample_rate],
+            alpha=0.35,
+            s=4,
+            color='red',
+            label=f'cross (n={len(all_cross)}, sample 1/{sample_rate})',
         )
 
     plt.axhline(y=mean_lat, color='black', linestyle='--', linewidth=1.8, label=f'Shard Mean = {mean_lat:.0f} us')

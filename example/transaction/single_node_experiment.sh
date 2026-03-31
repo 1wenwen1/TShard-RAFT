@@ -1,14 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-# Single-node (remote host) experiment script that strictly mirrors cluster_experiement.sh progress outputs.
-# Usage: edit HOST/REMOTE_USER/PASS/WORK_DIR if needed, then run: ./single_node_experiment.sh
+# single_node_experiment.sh：单机模拟 cluster_experiement 的 3x3 执行环境。
+# 所有参数保持一致。
 
-HOST="10.16.67.95"
-REMOTE_USER="teecert"
-PASS="h4etddCQTWVMXXXibhpzMeAr"
-WORK_DIR="/home/teecert/braft/example/transaction"
-LOCAL_DIR="${WORK_DIR}"
+HOST="127.0.0.1"              # 本机
+REMOTE_USER="$(whoami)"
+WORK_DIR="/home/$(whoami)/braft/example/transaction"
 CLI_BIN="${WORK_DIR}/../tools/output/bin/braft_cli"
 
 SHARD_NUM=3
@@ -28,59 +26,48 @@ EC_K=2
 EC_M=1
 FORCE_DISTRIBUTED_LEADER=${FORCE_DISTRIBUTED_LEADER:-true}
 
-# remote exec wrappers
-# remote_exec_fg: run remote command in foreground and return its output/status
+# remote exec wrapper（本机）
 function remote_exec_fg() {
     local cmd="$1"
-    sshpass -p "$PASS" ssh -o StrictHostKeyChecking=no "${REMOTE_USER}@${HOST}" "bash -lc '${cmd}'"
+    bash -lc "$cmd"
 }
 
-# remote_exec_bg: dispatch remote command and let SSH return immediately (use for starting background jobs)
 function remote_exec_bg() {
     local cmd="$1"
-    sshpass -p "$PASS" ssh -f -n -o StrictHostKeyChecking=no "${REMOTE_USER}@${HOST}" "bash -lc '${cmd}'" || {
-        echo "[ERROR] remote_exec_bg failed for host ${HOST}"
-        return 1
-    }
+    bash -lc "$cmd" &
 }
 
-echo "====================================================================="
-echo "=== Start Experiment: EC=${ENABLE_EC}, CrossRatio=${CROSS_RATIO}%, TargetQPS=${TARGET_QPS} ==="
-echo "====================================================================="
-
-# ===== 1. Build ALL_CONF for the remote single-host cluster (3 shards x 3 nodes) =====
+# 生成配置
 declare -A SHARD_CONFS
-for (( s=1; s<=SHARD_NUM; s++ )); do
+for ((s=1; s<=SHARD_NUM; s++)); do
     SHARD_NAME="Shard${s}"
     CONF=""
-    for (( n=0; n<NODE_PER_SHARD; n++ )); do
+    for ((n=0; n<NODE_PER_SHARD; n++)); do
         if [ $n -gt 0 ]; then CONF+=","; fi
-        PORT=$((BASE_PORT + s - 1 + n*100))
+        PORT=$((BASE_PORT + s - 1 + n * 100))
         CONF+="${HOST}:${PORT}:0"
     done
     SHARD_CONFS[$SHARD_NAME]=$CONF
 done
-
 ALL_CONF="Shard1:${SHARD_CONFS[Shard1]};Shard2:${SHARD_CONFS[Shard2]};Shard3:${SHARD_CONFS[Shard3]}"
-echo "[配置] ALL_CONF = ${ALL_CONF}"
-echo "---------------------------------------------------------------------"
 
-# ===== 2. 清理远端 runtime & 进程 =====
-echo "[集群操作] 正在清理远端 ${HOST} 上的老旧数据和进程..."
-remote_exec_fg "pkill -9 -f \"[t]ransaction_server\" || true; pkill -9 -f \"[t]ransaction_client\" || true; rm -rf ${WORK_DIR}/runtime; mkdir -p ${WORK_DIR}/runtime"
+echo "[配置] ALL_CONF=${ALL_CONF}"
 
-sleep 2
+echo "[准备] 清理历史数据和日志"
+rm -rf ${WORK_DIR}/runtime
+mkdir -p ${WORK_DIR}/runtime
 
-# ===== 3. 按节点启动 Server 进程（远端） =====
-echo "[集群操作] 正在按节点启动 braft 分组 Server (远端 ${HOST})..."
-for (( n=0; n<NODE_PER_SHARD; n++ )); do
-    for (( s=1; s<=SHARD_NUM; s++ )); do
-        PORT=$((BASE_PORT + s - 1 + n*100))
+# 启动所有 shard/node
+for ((n=0; n<NODE_PER_SHARD; n++)); do
+    for ((s=1; s<=SHARD_NUM; s++)); do
+        PORT=$((BASE_PORT + s - 1 + n * 100))
         SHARD_NAME="Shard${s}"
         DIR="${WORK_DIR}/runtime/${SHARD_NAME}_node${n}"
-        echo "  > 分发启动指令至 ${HOST} : ${SHARD_NAME}_node${n} (port=${PORT})"
-        remote_exec_fg "mkdir -p ${DIR} && cd ${DIR} && pkill -9 -f '[t]ransaction_server' || true; rm -rf ./data || true; mkdir -p ./data"
-        remote_exec_bg "cd ${DIR} && LD_LIBRARY_PATH=${WORK_DIR}/libs nohup ${WORK_DIR}/transaction_server \
+        mkdir -p ${DIR}
+        rm -rf ${DIR}/data
+        mkdir -p ${DIR}/data
+        echo "[启动] ${SHARD_NAME}_node${n} @${PORT}"
+        nohup ${WORK_DIR}/transaction_server \
             -port=${PORT} \
             -ip=${HOST} \
             -group=${SHARD_NAME} \
@@ -91,39 +78,33 @@ for (( n=0; n<NODE_PER_SHARD; n++ )); do
             -EC_M=${EC_M} \
             -block_interval=${BLOCK_INT} \
             -max_items_per_block=${MAX_ITEMS} \
-            -data_path=./data \
+            -data_path=${DIR}/data \
             -initial_account_num=${ACCOUNT_NUM} \
             -election_timeout_ms=5000 \
             -raft_rpc_channel_connect_timeout_ms=1000 \
-            -minloglevel=0 \
-            -v=0 \
-            </dev/null > server.log 2>&1 & echo \$! > server.pid"
+            -minloglevel=0 -v=0 \
+            > ${DIR}/server.log 2>&1 &
+        echo $! > ${DIR}/server.pid
         sleep 0.5
     done
 done
 
-echo "[等待] 等待 10 秒钟让所有 Shard 进行 Raft 选举..."
+echo "[等待] 10 秒等 Raft 选举"
 sleep 10
 
-# ===== 3.5 强制分散 Leader（可选） =====
 if [ "${FORCE_DISTRIBUTED_LEADER}" = "true" ]; then
-    echo "[集群操作] 强制分散 Leader: Shard1->Node0, Shard2->Node1, Shard3->Node2"
-    if remote_exec_fg "test -x '${CLI_BIN}' && echo ok || echo missing" | grep -q ok; then
-        remote_exec_fg "${CLI_BIN} transfer_leader --group=Shard1 --peer=${HOST}:8100:0 --conf=${SHARD_CONFS[Shard1]} || true"
-        remote_exec_fg "${CLI_BIN} transfer_leader --group=Shard2 --peer=${HOST}:8200:0 --conf=${SHARD_CONFS[Shard2]} || true"
-        remote_exec_fg "${CLI_BIN} transfer_leader --group=Shard3 --peer=${HOST}:8300:0 --conf=${SHARD_CONFS[Shard3]} || true"
-        echo "[等待] 等待 3 秒让 leader 迁移稳定..."
-        sleep 3
-    else
-        echo "[警告] braft_cli 不存在或不可执行: ${CLI_BIN}"
-        echo "[警告] 跳过 leader 迁移，可能出现 leader 共址。"
-    fi
+    echo "[leader] 强制分布 Leader: Shard1->Node0 Shard2->Node1 Shard3->Node2"
+    for s in 1 2 3; do
+        target_node=$((s-1))
+        target_port=$((BASE_PORT + s - 1 + target_node*100))
+        ${CLI_BIN} transfer_leader --group=Shard${s} --peer=${HOST}:${target_port}:0 --conf=${SHARD_CONFS[Shard${s}]} || true
+    done
+    sleep 3
 fi
 
-# ===== 4. 在远端启动 Client 开始压测 =====
-echo "[集群操作] 在远端 (${HOST}) 启动 Client 压测..."
-remote_exec_fg "cd ${WORK_DIR} && mkdir -p runtime || true"
-remote_exec_bg "cd ${WORK_DIR} && nohup LD_LIBRARY_PATH=${WORK_DIR}/libs ./transaction_client \
+# run client
+echo "[client] 启动 transaction_client, 运行 ${DURATION_SEC}s"
+nohup ${WORK_DIR}/transaction_client \
     -bthread_concurrency=100 \
     -bthread_min_concurrency=40 \
     -all_conf='${ALL_CONF}' \
@@ -135,42 +116,35 @@ remote_exec_bg "cd ${WORK_DIR} && nohup LD_LIBRARY_PATH=${WORK_DIR}/libs ./trans
     -target_qps=${TARGET_QPS} \
     -warmup_s=30 \
     -max_inflight=${MAX_INFLIGHT} \
-    > ${WORK_DIR}/runtime/client_test.log 2>&1 & echo \$! > ${WORK_DIR}/runtime/client_pid"
+    > ${WORK_DIR}/runtime/client_test.log 2>&1 &
+CLIENT_PID=$!
 
-echo "Client 后台启动成功（远端）。发送事务流量持续 ${DURATION_SEC} 秒..."
-
-# 可视化等待条（本地显示）
-for (( i=1; i<=DURATION_SEC; i++ )); do
-   echo -ne "正在压测: [ $i / ${DURATION_SEC} s ]\r"
-   sleep 1
+for ((i=1;i<=DURATION_SEC;i++)); do
+    echo -ne "[client] $i/${DURATION_SEC} s\r"
+    sleep 1
 done
-echo -e "\n压测时间到！正在通知远端 Client 整理数据报告..."
 
-# 优雅退出远端 client，触发 FINAL REPORT
-remote_exec_fg "if [ -f ${WORK_DIR}/runtime/client_pid ]; then kill -15 \$(cat ${WORK_DIR}/runtime/client_pid) 2>/dev/null || true; fi"
-sleep 3
-remote_exec_fg "pkill -9 transaction_client 2>/dev/null || true"
+echo "\n[client] 结束，杀死 client"
+kill -15 ${CLIENT_PID} || true
+sleep 2
 
-echo "===== 实验阶段结束，开始拉取 E2E 日志 ====="
-echo "[日志汇总] 正在通过 SSH grep 拉取远端节点 E2E 日志..."
-
-for (( s=1; s<=SHARD_NUM; s++ )); do
-    merged_dir="${LOCAL_DIR}/runtime/Shard${s}_merged"
-    mkdir -p "${merged_dir}"
-    : > "${merged_dir}/server.log"
-    # 远端节点日志（远端已在每个 runtime 目录写 server.log）
-    for (( n=0; n<NODE_PER_SHARD; n++ )); do
-        remote_exec_fg "test -f '${WORK_DIR}/runtime/Shard${s}_node${n}/server.log' && (grep -F 'E2E-Latency' '${WORK_DIR}/runtime/Shard${s}_node${n}/server.log' || true)" >> "${merged_dir}/server.log" || true
+# 收集 E2E 日志
+for ((s=1;s<=SHARD_NUM;s++)); do
+    merged_dir=${WORK_DIR}/runtime/Shard${s}_merged
+    mkdir -p ${merged_dir}
+    :> ${merged_dir}/server.log
+    for ((n=0;n<NODE_PER_SHARD;n++)); do
+        node_log=${WORK_DIR}/runtime/Shard${s}_node${n}/server.log
+        if [ -f "${node_log}" ]; then
+            grep -F 'E2E-Latency' "${node_log}" >> ${merged_dir}/server.log || true
+        fi
     done
-    _cnt=$(wc -l < "${merged_dir}/server.log" || echo 0)
-    echo "[日志汇总] Shard${s} merged lines=${_cnt} -> ${merged_dir}/server.log"
+    echo "[日志] Shard${s} merged lines=$(wc -l < ${merged_dir}/server.log)"
 done
 
-echo "[自动分析] 正在调用 Python 脚本生成每个 Shard 的时延图表..."
-remote_exec_fg "source ~/braft_venv/bin/activate 2>/dev/null || true; cd ${WORK_DIR}; python3 plot_latency.py" || echo "[警告] plot_latency.py 在远端运行失败或未找到"
-echo "[自动分析] 绘图完成（若无错误），图表位于 runtime_stats 目录中。"
+# 生成图表
+source ~/braft_venv/bin/activate 2>/dev/null || true
+python3 ${WORK_DIR}/plot_latency.py
 
-echo "========================================================"
-echo "查看远端 client 最后 40 行 (remote ${HOST}):"
-remote_exec_fg "tail -n 40 ${WORK_DIR}/runtime/client_test.log" || true
-echo "========================================================"
+# 输出完成
+echo "[done] single_node_experiment complete. see ${WORK_DIR}/runtime and ${WORK_DIR}/runtime_stats"
