@@ -21,7 +21,6 @@ struct CoordinatorArgs {
     std::string tx_data;
     std::string target_shard;
     std::string peer_conf;
-    TransactionCoordinator::TransactionDoneCallback done_cb;
 };
 
 // Thread function for the transaction coordinator
@@ -33,8 +32,7 @@ static void* coordinator_thread(void* arg) {
         args->tx_id,
         args->tx_data,
         args->target_shard,
-        args->peer_conf,
-        args->done_cb         
+        args->peer_conf       
     );
     delete args;
     return NULL;
@@ -44,9 +42,8 @@ static void* coordinator_thread(void* arg) {
 void TransactionCoordinator::start(const std::string& tx_id,
                                    const std::string& tx_data,
                                    const std::string& target_shard,
-                                   const std::string& peer_conf,
-                                   const TransactionDoneCallback& done_cb) {
-    CoordinatorArgs* args = new CoordinatorArgs{this, tx_id, tx_data, target_shard, peer_conf, done_cb};
+                                   const std::string& peer_conf) {
+    CoordinatorArgs* args = new CoordinatorArgs{this, tx_id, tx_data, target_shard, peer_conf};
     bthread_t tid;
     if (bthread_start_background(&tid, NULL, coordinator_thread, args) != 0) {
         LOG(ERROR) << "Fail to start coordinator thread";
@@ -55,7 +52,7 @@ void TransactionCoordinator::start(const std::string& tx_id,
 }
 
 // The main logic of the transaction coordinator
-void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_data, std::string target_shard, std::string peer_conf, const TransactionDoneCallback& done_cb) {
+void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_data, std::string target_shard, std::string peer_conf) {
     // 1. Send Prepare
     PrepareRequest prepare_req;
     prepare_req.set_tx_id(tx_id);
@@ -181,10 +178,6 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
         }
         success = false;
         LOG(ERROR) << "2PC Transaction " << tx_id << " Aborted.";
-    }
-    int64_t done_ts = butil::gettimeofday_us();
-    if (done_cb) {
-        done_cb(tx_id, success, done_ts);
     }
 }
 

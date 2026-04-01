@@ -8,7 +8,7 @@ EC_M=${EC_M:-1}                 # 纠删码的校验块数量
 BLOCK_INT=${BLOCK_INT:-10}     # 成块强制等待的时间，调大它产生巨量积压
 MAX_ITEMS=${MAX_ITEMS:-100}
 CROSS_RATIO=${CROSS_RATIO:-50}
-TARGET_QPS=${TARGET_QPS:-1000}      # 目标注射吞吐量
+TARGET_QPS=${TARGET_QPS:-100}      # 目标注射吞吐量
 MAX_INFLIGHT=${MAX_INFLIGHT:-200}   # 最大并发等待请求数（客户端保护，WAN 高延迟下需较大值）
 
 # === 实验基础参数 ===
@@ -16,7 +16,7 @@ SHARD_NUM=3
 NODE_PER_SHARD=3
 BASE_PORT=8100
 ACCOUNT_NUM=1000
-DURATION_SEC=30
+DURATION_SEC=60
 CLIENT_THREAD_NUM=50
 TIMEOUT_MS=10000
 

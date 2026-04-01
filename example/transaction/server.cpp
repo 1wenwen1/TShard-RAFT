@@ -434,57 +434,81 @@ private:
             _pending_2pc_txs[req.tx_id()] = req.tx();
         }
 
-        // 2. Process Commits (Participant)
+        // 2. Process Commits (Participant应用 & Coordinator自我清理)
         for (const auto& req : block.commits()) {
             if (_pending_2pc_txs.count(req.tx_id())) {
                 Transaction tx = _pending_2pc_txs[req.tx_id()];
-                _accounts[tx.receiver()].balance += tx.amount();
                 _pending_2pc_txs.erase(req.tx_id());
 
-                // Here we record cross-shard latency
-                if (tx.has_start_timestamp_us()) {
-                    int64_t now_us = butil::gettimeofday_us();
-                    int64_t latency_us = now_us - tx.start_timestamp_us();
-                    LOG(INFO) << "E2E-Latency cross-commit tx=" << req.tx_id()
-                            << " shard=" << FLAGS_group
-                            << " Latency=" << latency_us << "us";
+                if (tx.receiver_shard() == FLAGS_group) {
+                    // [Participant] 作为真实的接收方，为目标账户充值
+                    _accounts[tx.receiver()].balance += tx.amount();
+                    
+                    // [关键修复: 只在Leader上测算打印避免时延阶梯分层现象]
+                    if (is_leader() && tx.has_start_timestamp_us()) {
+                        int64_t latency_us = butil::gettimeofday_us() - tx.start_timestamp_us();
+                        LOG(INFO) << "E2E-Latency cross-commit tx=" << req.tx_id()
+                                  << " shard=" << FLAGS_group
+                                  << " Latency=" << latency_us << "us";
+                    }
+                    LOG(INFO) << "  [2PC] Commit " << req.tx_id()
+                              << ". Credited " << tx.amount() << " to " << tx.receiver()
+                              << ". New Balance: " << _accounts[tx.receiver()].balance;
+                } else {
+                    // [Coordinator] 作为发送方，这个是已完成的自我清理指令，无需操作
+                    // LOG(INFO) << "  [2PC] Coordinator self-cleanup tx=" << req.tx_id();
                 }
-
-                LOG(INFO) << "  [2PC] Commit " << req.tx_id()
-                        << ". Credited " << tx.amount() << " to " << tx.receiver()
-                        << ". New Balance: " << _accounts[tx.receiver()].balance;
             } else {
                 LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
             }
         }
 
-        // 3. Process Aborts (Participant)
+        // 3. Process Aborts (Participant丢弃 & Coordinator退款)
         for (const auto& req : block.aborts()) {
             if (_pending_2pc_txs.count(req.tx_id())) {
+                Transaction tx = _pending_2pc_txs[req.tx_id()];
                 _pending_2pc_txs.erase(req.tx_id());
-                LOG(INFO) << "  [2PC] Abort " << req.tx_id();
+
+                if (tx.receiver_shard() == FLAGS_group) {
+                    // [Participant] 本地回滚丢弃，不操作资金
+                    LOG(INFO) << "  [2PC] Participant Abort " << req.tx_id();
+                } else {
+                    // [关键修复: Coordinator 退款] 跨分片交易失败，作为发送方必须退款
+                    _accounts[tx.sender()].balance += tx.amount();
+                    LOG(INFO) << "  [2PC] Coordinator self-abort refunded tx=" << req.tx_id() << " to " << tx.sender();
+                }
             }
         }
 
-        // 4. Process Transactions (Coordinator)
+        // 4. Process Transactions (Coordinator处理原交易)
         for (const auto& tx : block.txs()) {
-            if (_accounts[tx.sender()].balance < tx.amount()) {
+            if (_accounts[tx.sender()].balance < tx.amount()){
+                LOG(WARNING) << "  [Tx] Insufficient balance for tx " << tx.tx_id() 
+                            << " from " << tx.sender() 
+                            << ". Required: " << tx.amount() 
+                            << ", Available: " << _accounts[tx.sender()].balance;
                 continue;
-            }
+            } // 余额不足
 
+            // 无论Intra还是Cross，先统一扣款
             _accounts[tx.sender()].balance -= tx.amount();
 
             if (tx.receiver_shard() == FLAGS_group) {
+                // 本片内部处理 (Intra)
                 _accounts[tx.receiver()].balance += tx.amount();
-                if (tx.has_start_timestamp_us()) {
-                    int64_t now_us = butil::gettimeofday_us();
-                    int64_t latency_us = now_us - tx.start_timestamp_us();
+                
+                // [关键修复: 只在Leader测算]
+                if (is_leader() && tx.has_start_timestamp_us()) {
+                    int64_t latency_us = butil::gettimeofday_us() - tx.start_timestamp_us();
                     LOG(INFO) << "E2E-Latency intra tx=" << tx.tx_id()
-                            << " shard=" << FLAGS_group
-                            << " Latency=" << latency_us << "us";
+                              << " shard=" << FLAGS_group
+                              << " Latency=" << latency_us << "us";
                 }
             } else {
-                // For cross-shard transactions, start 2PC as coordinator
+                // [关键修复] Coordinator 开启2PC前必须把自己存入Pending！否则会导致上面的 not found
+                _pending_2pc_txs[tx.tx_id()] = tx;
+
+                // 由 Leader 肩负并唤起异步拉取2PC共识的任务
                 if(is_leader()) {
                     std::string tx_data;
                     tx.SerializeToString(&tx_data);
