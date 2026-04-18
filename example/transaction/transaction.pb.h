@@ -628,6 +628,7 @@ class SubmitTxResponse final : public ::google::protobuf::Message
   // accessors -------------------------------------------------------
   enum : int {
     kMessageFieldNumber = 2,
+    kServerLatencyUsFieldNumber = 3,
     kSuccessFieldNumber = 1,
   };
   // optional string message = 2;
@@ -647,6 +648,17 @@ class SubmitTxResponse final : public ::google::protobuf::Message
   std::string* _internal_mutable_message();
 
   public:
+  // optional int64 server_latency_us = 3;
+  bool has_server_latency_us() const;
+  void clear_server_latency_us() ;
+  ::int64_t server_latency_us() const;
+  void set_server_latency_us(::int64_t value);
+
+  private:
+  ::int64_t _internal_server_latency_us() const;
+  void _internal_set_server_latency_us(::int64_t value);
+
+  public:
   // required bool success = 1;
   bool has_success() const;
   void clear_success() ;
@@ -663,7 +675,7 @@ class SubmitTxResponse final : public ::google::protobuf::Message
   class _Internal;
   friend class ::google::protobuf::internal::TcParser;
   static const ::google::protobuf::internal::TcParseTable<
-      1, 2, 0,
+      2, 3, 0,
       44, 2>
       _table_;
 
@@ -684,6 +696,7 @@ class SubmitTxResponse final : public ::google::protobuf::Message
     ::google::protobuf::internal::HasBits<1> _has_bits_;
     ::google::protobuf::internal::CachedSize _cached_size_;
     ::google::protobuf::internal::ArenaStringPtr message_;
+    ::int64_t server_latency_us_;
     bool success_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
@@ -844,6 +857,7 @@ class StoreChunkResponse final : public ::google::protobuf::Message
   // accessors -------------------------------------------------------
   enum : int {
     kMessageFieldNumber = 2,
+    kServerLatencyUsFieldNumber = 3,
     kSuccessFieldNumber = 1,
   };
   // optional string message = 2;
@@ -863,6 +877,17 @@ class StoreChunkResponse final : public ::google::protobuf::Message
   std::string* _internal_mutable_message();
 
   public:
+  // optional int64 server_latency_us = 3;
+  bool has_server_latency_us() const;
+  void clear_server_latency_us() ;
+  ::int64_t server_latency_us() const;
+  void set_server_latency_us(::int64_t value);
+
+  private:
+  ::int64_t _internal_server_latency_us() const;
+  void _internal_set_server_latency_us(::int64_t value);
+
+  public:
   // required bool success = 1;
   bool has_success() const;
   void clear_success() ;
@@ -879,7 +904,7 @@ class StoreChunkResponse final : public ::google::protobuf::Message
   class _Internal;
   friend class ::google::protobuf::internal::TcParser;
   static const ::google::protobuf::internal::TcParseTable<
-      1, 2, 0,
+      2, 3, 0,
       46, 2>
       _table_;
 
@@ -900,6 +925,7 @@ class StoreChunkResponse final : public ::google::protobuf::Message
     ::google::protobuf::internal::HasBits<1> _has_bits_;
     ::google::protobuf::internal::CachedSize _cached_size_;
     ::google::protobuf::internal::ArenaStringPtr message_;
+    ::int64_t server_latency_us_;
     bool success_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
@@ -1613,6 +1639,7 @@ class PrepareResponse final : public ::google::protobuf::Message
   // accessors -------------------------------------------------------
   enum : int {
     kMessageFieldNumber = 2,
+    kServerLatencyUsFieldNumber = 3,
     kVoteFieldNumber = 1,
   };
   // optional string message = 2;
@@ -1632,6 +1659,17 @@ class PrepareResponse final : public ::google::protobuf::Message
   std::string* _internal_mutable_message();
 
   public:
+  // optional int64 server_latency_us = 3;
+  bool has_server_latency_us() const;
+  void clear_server_latency_us() ;
+  ::int64_t server_latency_us() const;
+  void set_server_latency_us(::int64_t value);
+
+  private:
+  ::int64_t _internal_server_latency_us() const;
+  void _internal_set_server_latency_us(::int64_t value);
+
+  public:
   // required bool vote = 1;
   bool has_vote() const;
   void clear_vote() ;
@@ -1648,7 +1686,7 @@ class PrepareResponse final : public ::google::protobuf::Message
   class _Internal;
   friend class ::google::protobuf::internal::TcParser;
   static const ::google::protobuf::internal::TcParseTable<
-      1, 2, 0,
+      2, 3, 0,
       43, 2>
       _table_;
 
@@ -1669,6 +1707,7 @@ class PrepareResponse final : public ::google::protobuf::Message
     ::google::protobuf::internal::HasBits<1> _has_bits_;
     ::google::protobuf::internal::CachedSize _cached_size_;
     ::google::protobuf::internal::ArenaStringPtr message_;
+    ::int64_t server_latency_us_;
     bool vote_;
     PROTOBUF_TSAN_DECLARE_MEMBER
   };
@@ -6015,13 +6054,13 @@ inline void PrepareRequest::set_allocated_coordinator_shard(std::string* value) 
 
 // required bool vote = 1;
 inline bool PrepareResponse::has_vote() const {
-  bool value = (_impl_._has_bits_[0] & 0x00000002u) != 0;
+  bool value = (_impl_._has_bits_[0] & 0x00000004u) != 0;
   return value;
 }
 inline void PrepareResponse::clear_vote() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.vote_ = false;
-  _impl_._has_bits_[0] &= ~0x00000002u;
+  _impl_._has_bits_[0] &= ~0x00000004u;
 }
 inline bool PrepareResponse::vote() const {
   // @@protoc_insertion_point(field_get:transaction.PrepareResponse.vote)
@@ -6029,7 +6068,7 @@ inline bool PrepareResponse::vote() const {
 }
 inline void PrepareResponse::set_vote(bool value) {
   _internal_set_vote(value);
-  _impl_._has_bits_[0] |= 0x00000002u;
+  _impl_._has_bits_[0] |= 0x00000004u;
   // @@protoc_insertion_point(field_set:transaction.PrepareResponse.vote)
 }
 inline bool PrepareResponse::_internal_vote() const {
@@ -6108,6 +6147,34 @@ inline void PrepareResponse::set_allocated_message(std::string* value) {
     _impl_.message_.Set("", GetArena());
   }
   // @@protoc_insertion_point(field_set_allocated:transaction.PrepareResponse.message)
+}
+
+// optional int64 server_latency_us = 3;
+inline bool PrepareResponse::has_server_latency_us() const {
+  bool value = (_impl_._has_bits_[0] & 0x00000002u) != 0;
+  return value;
+}
+inline void PrepareResponse::clear_server_latency_us() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.server_latency_us_ = ::int64_t{0};
+  _impl_._has_bits_[0] &= ~0x00000002u;
+}
+inline ::int64_t PrepareResponse::server_latency_us() const {
+  // @@protoc_insertion_point(field_get:transaction.PrepareResponse.server_latency_us)
+  return _internal_server_latency_us();
+}
+inline void PrepareResponse::set_server_latency_us(::int64_t value) {
+  _internal_set_server_latency_us(value);
+  _impl_._has_bits_[0] |= 0x00000002u;
+  // @@protoc_insertion_point(field_set:transaction.PrepareResponse.server_latency_us)
+}
+inline ::int64_t PrepareResponse::_internal_server_latency_us() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.server_latency_us_;
+}
+inline void PrepareResponse::_internal_set_server_latency_us(::int64_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.server_latency_us_ = value;
 }
 
 // -------------------------------------------------------------------
@@ -6722,13 +6789,13 @@ inline void SubmitTxRequest::set_allocated_tx(::transaction::Transaction* value)
 
 // required bool success = 1;
 inline bool SubmitTxResponse::has_success() const {
-  bool value = (_impl_._has_bits_[0] & 0x00000002u) != 0;
+  bool value = (_impl_._has_bits_[0] & 0x00000004u) != 0;
   return value;
 }
 inline void SubmitTxResponse::clear_success() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.success_ = false;
-  _impl_._has_bits_[0] &= ~0x00000002u;
+  _impl_._has_bits_[0] &= ~0x00000004u;
 }
 inline bool SubmitTxResponse::success() const {
   // @@protoc_insertion_point(field_get:transaction.SubmitTxResponse.success)
@@ -6736,7 +6803,7 @@ inline bool SubmitTxResponse::success() const {
 }
 inline void SubmitTxResponse::set_success(bool value) {
   _internal_set_success(value);
-  _impl_._has_bits_[0] |= 0x00000002u;
+  _impl_._has_bits_[0] |= 0x00000004u;
   // @@protoc_insertion_point(field_set:transaction.SubmitTxResponse.success)
 }
 inline bool SubmitTxResponse::_internal_success() const {
@@ -6815,6 +6882,34 @@ inline void SubmitTxResponse::set_allocated_message(std::string* value) {
     _impl_.message_.Set("", GetArena());
   }
   // @@protoc_insertion_point(field_set_allocated:transaction.SubmitTxResponse.message)
+}
+
+// optional int64 server_latency_us = 3;
+inline bool SubmitTxResponse::has_server_latency_us() const {
+  bool value = (_impl_._has_bits_[0] & 0x00000002u) != 0;
+  return value;
+}
+inline void SubmitTxResponse::clear_server_latency_us() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.server_latency_us_ = ::int64_t{0};
+  _impl_._has_bits_[0] &= ~0x00000002u;
+}
+inline ::int64_t SubmitTxResponse::server_latency_us() const {
+  // @@protoc_insertion_point(field_get:transaction.SubmitTxResponse.server_latency_us)
+  return _internal_server_latency_us();
+}
+inline void SubmitTxResponse::set_server_latency_us(::int64_t value) {
+  _internal_set_server_latency_us(value);
+  _impl_._has_bits_[0] |= 0x00000002u;
+  // @@protoc_insertion_point(field_set:transaction.SubmitTxResponse.server_latency_us)
+}
+inline ::int64_t SubmitTxResponse::_internal_server_latency_us() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.server_latency_us_;
+}
+inline void SubmitTxResponse::_internal_set_server_latency_us(::int64_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.server_latency_us_ = value;
 }
 
 // -------------------------------------------------------------------
@@ -7154,13 +7249,13 @@ inline void StoreChunkRequest::set_allocated_source_shard(std::string* value) {
 
 // required bool success = 1;
 inline bool StoreChunkResponse::has_success() const {
-  bool value = (_impl_._has_bits_[0] & 0x00000002u) != 0;
+  bool value = (_impl_._has_bits_[0] & 0x00000004u) != 0;
   return value;
 }
 inline void StoreChunkResponse::clear_success() {
   ::google::protobuf::internal::TSanWrite(&_impl_);
   _impl_.success_ = false;
-  _impl_._has_bits_[0] &= ~0x00000002u;
+  _impl_._has_bits_[0] &= ~0x00000004u;
 }
 inline bool StoreChunkResponse::success() const {
   // @@protoc_insertion_point(field_get:transaction.StoreChunkResponse.success)
@@ -7168,7 +7263,7 @@ inline bool StoreChunkResponse::success() const {
 }
 inline void StoreChunkResponse::set_success(bool value) {
   _internal_set_success(value);
-  _impl_._has_bits_[0] |= 0x00000002u;
+  _impl_._has_bits_[0] |= 0x00000004u;
   // @@protoc_insertion_point(field_set:transaction.StoreChunkResponse.success)
 }
 inline bool StoreChunkResponse::_internal_success() const {
@@ -7247,6 +7342,34 @@ inline void StoreChunkResponse::set_allocated_message(std::string* value) {
     _impl_.message_.Set("", GetArena());
   }
   // @@protoc_insertion_point(field_set_allocated:transaction.StoreChunkResponse.message)
+}
+
+// optional int64 server_latency_us = 3;
+inline bool StoreChunkResponse::has_server_latency_us() const {
+  bool value = (_impl_._has_bits_[0] & 0x00000002u) != 0;
+  return value;
+}
+inline void StoreChunkResponse::clear_server_latency_us() {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.server_latency_us_ = ::int64_t{0};
+  _impl_._has_bits_[0] &= ~0x00000002u;
+}
+inline ::int64_t StoreChunkResponse::server_latency_us() const {
+  // @@protoc_insertion_point(field_get:transaction.StoreChunkResponse.server_latency_us)
+  return _internal_server_latency_us();
+}
+inline void StoreChunkResponse::set_server_latency_us(::int64_t value) {
+  _internal_set_server_latency_us(value);
+  _impl_._has_bits_[0] |= 0x00000002u;
+  // @@protoc_insertion_point(field_set:transaction.StoreChunkResponse.server_latency_us)
+}
+inline ::int64_t StoreChunkResponse::_internal_server_latency_us() const {
+  ::google::protobuf::internal::TSanRead(&_impl_);
+  return _impl_.server_latency_us_;
+}
+inline void StoreChunkResponse::_internal_set_server_latency_us(::int64_t value) {
+  ::google::protobuf::internal::TSanWrite(&_impl_);
+  _impl_.server_latency_us_ = value;
 }
 
 // -------------------------------------------------------------------

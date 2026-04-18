@@ -1,59 +1,67 @@
+import argparse
 import os
 import re
 import statistics
-from datetime import datetime
+from glob import glob
+
 import matplotlib.pyplot as plt
 
 BASE_DIR = '/home/xiaoqing_wen/braft/example/transaction'
-RUNTIME_DIR = f'{BASE_DIR}/runtime'
-OUTPUT_DIR = f'{BASE_DIR}/runtime_stats'
+DEFAULT_RUNTIME_DIR = f'{BASE_DIR}/runtime'
+DEFAULT_OUTPUT_DIR = f'{BASE_DIR}/runtime_stats'
 
-def extract_latencies_us(file_path):
-    # 正则提取时间戳和延迟 (如 I20260401 02:15:23.324527 ... Latency=101443us)
-    latency_pattern = re.compile(r'(\d{2}:\d{2}:\d{2}\.\d{6}).*Latency=(\d+)us')
-    latencies = {
-        'intra': {'time': [], 'val': []},
-        'cross': {'time': [], 'val': []},
-    }
+
+def extract_latency_entries(file_path, warmup_count=50):
+    latency_pattern = re.compile(r'Latency=(\d+)us')
+    entries = []
 
     if not os.path.exists(file_path):
-        return latencies
-
+        print(f'日志文件不存在: {file_path}')
+        return entries
+        
     with open(file_path, 'r', encoding='utf-8') as f:
         for line in f:
             if 'E2E-Latency' not in line:
                 continue
-            match = latency_pattern.search(line)
-            if not match:
-                continue
-            
-            time_str = match.group(1)
-            try:
-                # 转换时间戳为秒，便于计算时间轴
-                dt = datetime.strptime(time_str, '%H:%M:%S.%f')
-                t_sec = dt.hour * 3600 + dt.minute * 60 + dt.second + dt.microsecond / 1e6
-            except:
+
+            m = latency_pattern.search(line)
+            if not m:
                 continue
 
-            value = int(match.group(2))
-            
-            if 'E2E-Latency intra' in line or 'intra-commit' in line:
-                latencies['intra']['time'].append(t_sec)
-                latencies['intra']['val'].append(value)
-            elif 'E2E-Latency cross' in line:
-                latencies['cross']['time'].append(t_sec)
-                latencies['cross']['val'].append(value)
-            else:
-                latencies['intra']['time'].append(t_sec)
-                latencies['intra']['val'].append(value)
-                
-    return latencies
+            latency_us = int(m.group(1))
+            tx_type = 'cross' if 'E2E-Latency cross' in line else 'intra'
+            entries.append({'type': tx_type, 'latency': latency_us})
+    
+    # 边界保护：如果当前日志完全没有提取到有效数据，直接返回
+    if not entries:
+        return entries
+        
+    # 预热期过滤：系统启动时的 TCP 建连、Raft 探测等延迟极高，强行丢弃前 `warmup_count` 条稳态前的数据
+    if len(entries) > warmup_count:
+        entries = entries[warmup_count:]
+    else:
+        return []
+        
+    # 根据箱形图 IQR (四分位距) 再次排除稳态中的极值离群点
+    _lats = sorted(e['latency'] for e in entries)
+    n = len(_lats)
+    
+    # 边界保护：如果数据量太少，直接返回原数据
+    if n < 4:
+        return entries
+        
+    q1 = _lats[n//4]
+    q3 = _lats[n*3//4]
+    iqr = q3 - q1
+    upper_bound = q3 + 3.5 * iqr
 
-def get_node_log_path(shard_id, node_id):
-    e2e_path = f'{RUNTIME_DIR}/Shard{shard_id}_node{node_id}/server_e2e.log'
-    if os.path.exists(e2e_path):
-        return e2e_path
-    return f'{RUNTIME_DIR}/Shard{shard_id}_node{node_id}/server.log'
+    filtered_entries = [e for e in entries if e['latency'] <= upper_bound]
+    if len(entries) > len(filtered_entries):
+        filtered_count = len(entries) - len(filtered_entries)
+        percentage = (filtered_count / len(entries)) * 100
+        print(f"[{os.path.basename(file_path)}] 过滤掉 {filtered_count}个超过 {upper_bound:.0f}us 的稳态极值离群点 (占{percentage:.1f}%)")
+    return filtered_entries
+
 
 def pctl(data, q):
     if not data:
@@ -62,80 +70,271 @@ def pctl(data, q):
     idx = int((len(s) - 1) * q)
     return s[idx]
 
-def plot_shard(shard_id):
+
+def summarize(label, data):
+    if not data:
+        print(f'==> {label}: n=0 (无数据)')
+        return None
+
+    mean_v = statistics.mean(data)
+    p50_v = statistics.median(data)
+    p90_v = pctl(data, 0.90)
+    print(f'==> {label}: n={len(data)}, Mean={mean_v:.0f}us, P50={p50_v:.0f}us, P90={p90_v:.0f}us')
+    return {'mean': mean_v, 'p50': p50_v, 'p90': p90_v}
+
+
+def discover_shards(runtime_dir):
+    shards = set()
+    patterns = [
+        os.path.join(runtime_dir, 'Shard*_node*'),
+        os.path.join(runtime_dir, 'Shard*_merged'),
+    ]
+    shard_re = re.compile(r'Shard(\d+)')
+
+    for p in patterns:
+        for path in glob(p):
+            name = os.path.basename(path)
+            m = shard_re.search(name)
+            if m:
+                shards.add(int(m.group(1)))
+
+    return sorted(shards)
+
+
+def discover_node_ids(runtime_dir, shard_id):
+    node_ids = []
+    pat = os.path.join(runtime_dir, f'Shard{shard_id}_node*')
+    node_re = re.compile(rf'Shard{shard_id}_node(\d+)')
+    for path in glob(pat):
+        m = node_re.search(os.path.basename(path))
+        if m:
+            node_ids.append(int(m.group(1)))
+    return sorted(set(node_ids))
+
+
+def get_node_log_path(runtime_dir, shard_id, node_id):
+    e2e_path = os.path.join(runtime_dir, f'Shard{shard_id}_node{node_id}', 'server_e2e.log')
+    if os.path.exists(e2e_path):
+        return e2e_path
+    return os.path.join(runtime_dir, f'Shard{shard_id}_node{node_id}', 'server.log')
+
+
+def get_merged_log_path(runtime_dir, shard_id):
+    return os.path.join(runtime_dir, f'Shard{shard_id}_merged', 'server.log')
+
+
+def plot_shard(runtime_dir, output_dir, shard_id, max_points=10000, warmup_count=50):
     shard_name = f'Shard{shard_id}'
     print('========================================================')
-    print(f'正在解析 {shard_name} (合并本Shard内所有节点日志以防Leader切换)...')
+    print(f'正在解析 {shard_name} (自动发现节点并按类型着色)...')
 
-    all_intra_t, all_intra_v = [], []
-    all_cross_t, all_cross_v = [], []
-    
-    for node_id in range(3):
-        file_path = get_node_log_path(shard_id, node_id)
-        if not os.path.exists(file_path):
-            continue
-        latencies = extract_latencies_us(file_path)
-        # 修正: 输出真正搜集到的条数，而不是 len(dict.keys())
-        count = len(latencies['intra']['val']) + len(latencies['cross']['val'])
-        print(f'  - Node{node_id}: {file_path} -> 成功解析 {count} 条')
-        
-        all_intra_t.extend(latencies['intra']['time'])
-        all_intra_v.extend(latencies['intra']['val'])
-        all_cross_t.extend(latencies['cross']['time'])
-        all_cross_v.extend(latencies['cross']['val'])
+    type_colors = {
+        'intra': '#1f77b4',
+        'cross': '#d62728',
+    }
+    marker_cycle = ['o', 'x', '^', 's', 'd', '+', 'v', '<', '>']
 
-    if not all_intra_v and not all_cross_v:
+    node_ids = discover_node_ids(runtime_dir, shard_id)
+
+    node_intra = {}
+    node_cross = {}
+    all_intra = []
+    all_cross = []
+
+    if node_ids:
+        for idx, node_id in enumerate(node_ids):
+            file_path = get_node_log_path(runtime_dir, shard_id, node_id)
+            entries = extract_latency_entries(file_path, warmup_count)
+            print(f'  - Node{node_id}: {file_path} -> 稳态留存 {len(entries)} 条')
+
+            intra_x, intra_y = [], []
+            cross_x, cross_y = [], []
+            for seq, item in enumerate(entries):
+                if item['type'] == 'intra':
+                    intra_x.append(seq)
+                    intra_y.append(item['latency'])
+                    all_intra.append(item['latency'])
+                else:
+                    cross_x.append(seq)
+                    cross_y.append(item['latency'])
+                    all_cross.append(item['latency'])
+
+            marker = marker_cycle[idx % len(marker_cycle)]
+            node_intra[node_id] = {'x': intra_x, 'y': intra_y, 'marker': marker}
+            node_cross[node_id] = {'x': cross_x, 'y': cross_y, 'marker': marker}
+    else:
+        merged_log = get_merged_log_path(runtime_dir, shard_id)
+        entries = extract_latency_entries(merged_log, warmup_count)
+        print(f'  - merged: {merged_log} -> 稳态留存 {len(entries)} 条')
+        intra_x, intra_y = [], []
+        cross_x, cross_y = [], []
+        for seq, item in enumerate(entries):
+            if item['type'] == 'intra':
+                intra_x.append(seq)
+                intra_y.append(item['latency'])
+                all_intra.append(item['latency'])
+            else:
+                cross_x.append(seq)
+                cross_y.append(item['latency'])
+                all_cross.append(item['latency'])
+        node_intra[-1] = {'x': intra_x, 'y': intra_y, 'marker': 'o'}
+        node_cross[-1] = {'x': cross_x, 'y': cross_y, 'marker': 'x'}
+
+    if not all_intra and not all_cross:
         print(f'未在 {shard_name} 提取到任何数据。\n')
-        return
+        return False
 
-    # 寻找最小时间并归一化对齐（X轴从0秒开始）
-    min_time = float('inf')
-    if all_intra_t: min_time = min(min_time, min(all_intra_t))
-    if all_cross_t: min_time = min(min_time, min(all_cross_t))
-    
-    all_intra_t = [t - min_time for t in all_intra_t]
-    all_cross_t = [t - min_time for t in all_cross_t]
+    total_count = len(all_intra) + len(all_cross)
+    print(f'==> {shard_name} 总稳态样本数: {total_count} (intra={len(all_intra)}, cross={len(all_cross)})')
 
-    all_latencies = all_intra_v + all_cross_v
-    mean_lat = statistics.mean(all_latencies)
-    median_lat = statistics.median(all_latencies)
-    p99_lat = pctl(all_latencies, 0.99)
-
-    print(f'==> {shard_name} 总样本数: {len(all_latencies)} (intra={len(all_intra_v)}, cross={len(all_cross_v)})')
-    print(f'==> {shard_name} Mean={mean_lat:.0f}us, P50={median_lat:.0f}us, P99={p99_lat:.0f}us')
+    intra_stats = summarize('intra', all_intra)
+    cross_stats = summarize('cross', all_cross)
 
     plt.figure(figsize=(14, 7))
 
-    # 用绝对时间轴作为X轴进行投点，拒绝纯数量带来的"中断"错觉
-    if all_intra_v:
-        plt.scatter(
-            all_intra_t, all_intra_v, alpha=0.35, s=4, color='blue',
-            label=f'intra (n={len(all_intra_v)})',
+    for node_id in sorted(node_intra.keys()):
+        intra = node_intra[node_id]
+        cross = node_cross[node_id]
+
+        if intra['x']:
+            sample_rate = max(1, len(intra['x']) // max_points)
+            label = (
+                f'Node{node_id} intra (n={len(intra["x"])}), sample 1/{sample_rate}'
+                if node_id >= 0
+                else f'merged intra (n={len(intra["x"])}), sample 1/{sample_rate}'
+            )
+            plt.scatter(
+                intra['x'][::sample_rate],
+                intra['y'][::sample_rate],
+                alpha=0.35,
+                s=8,
+                color=type_colors['intra'],
+                marker=intra['marker'],
+                label=label,
+            )
+
+        if cross['x']:
+            sample_rate = max(1, len(cross['x']) // max_points)
+            label = (
+                f'Node{node_id} cross (n={len(cross["x"])}), sample 1/{sample_rate}'
+                if node_id >= 0
+                else f'merged cross (n={len(cross["x"])}), sample 1/{sample_rate}'
+            )
+            plt.scatter(
+                cross['x'][::sample_rate],
+                cross['y'][::sample_rate],
+                alpha=0.45,
+                s=12,
+                color=type_colors['cross'],
+                marker=cross['marker'],
+                label=label,
+            )
+
+    if intra_stats:
+        plt.axhline(
+            y=intra_stats['mean'],
+            color='navy',
+            linestyle='--',
+            linewidth=1.4,
+            label=f'intra Mean={intra_stats["mean"]:.0f}us',
+        )
+        plt.axhline(
+            y=intra_stats['p50'],
+            color='royalblue',
+            linestyle='-',
+            linewidth=1.4,
+            label=f'intra P50={intra_stats["p50"]:.0f}us',
+        )
+        plt.axhline(
+            y=intra_stats['p90'],
+            color='deepskyblue',
+            linestyle='-.',
+            linewidth=1.4,
+            label=f'intra P90={intra_stats["p90"]:.0f}us',
         )
 
-    if all_cross_v:
-        plt.scatter(
-            all_cross_t, all_cross_v, alpha=0.35, s=4, color='red',
-            label=f'cross (n={len(all_cross_v)})',
+    if cross_stats:
+        plt.axhline(
+            y=cross_stats['mean'],
+            color='darkred',
+            linestyle='--',
+            linewidth=1.4,
+            label=f'cross Mean={cross_stats["mean"]:.0f}us',
+        )
+        plt.axhline(
+            y=cross_stats['p50'],
+            color='firebrick',
+            linestyle='-',
+            linewidth=1.4,
+            label=f'cross P50={cross_stats["p50"]:.0f}us',
+        )
+        plt.axhline(
+            y=cross_stats['p90'],
+            color='salmon',
+            linestyle='-.',
+            linewidth=1.4,
+            label=f'cross P90={cross_stats["p90"]:.0f}us',
         )
 
-    plt.axhline(y=mean_lat, color='black', linestyle='--', linewidth=1.8, label=f'Shard Mean = {mean_lat:.0f} us')
-    plt.axhline(y=median_lat, color='gray', linestyle='-', linewidth=1.8, label=f'Shard P50 = {median_lat:.0f} us')
-    plt.axhline(y=p99_lat, color='darkorange', linestyle='-.', linewidth=1.8, label=f'Shard P99 = {p99_lat:.0f} us')
-
-    plt.title(f'Server 2PC E2E Latency Timeline ({shard_name})', fontsize=16)
-    plt.xlabel('Experiment Process Time (Seconds)', fontsize=12) # X轴变为真实时间进度
+    plt.title(f'Server 2PC E2E Latency by Node ({shard_name})', fontsize=16)
+    plt.xlabel('Request Sequence per Node (Post-Warmup)', fontsize=12)
     plt.ylabel('End-to-End Latency (us)', fontsize=12)
-    plt.legend()
+    plt.legend(fontsize=9, ncol=2)
     plt.grid(True, linestyle=':', alpha=0.7)
 
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    out_file = f'{OUTPUT_DIR}/server_latency_timeline_{shard_id}.png'
+    os.makedirs(output_dir, exist_ok=True)
+    out_file = os.path.join(output_dir, f'server_latency_trend{shard_id}.png')
     plt.savefig(out_file, dpi=300, bbox_inches='tight')
     plt.close()
     print(f'{shard_name} 图像已成功渲染并保存为: {out_file}\n')
+    return True
+
+
+def parse_shards_arg(shards_arg):
+    if not shards_arg:
+        return None
+    out = set()
+    for token in shards_arg.split(','):
+        token = token.strip()
+        if not token:
+            continue
+        if '-' in token:
+            a, b = token.split('-', 1)
+            start = int(a)
+            end = int(b)
+            for s in range(start, end + 1):
+                out.add(s)
+        else:
+            out.add(int(token))
+    return sorted(out)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Plot E2E latency for transaction shards.')
+    parser.add_argument('--runtime-dir', default=DEFAULT_RUNTIME_DIR, help='Runtime directory that stores shard logs.')
+    parser.add_argument('--output-dir', default=DEFAULT_OUTPUT_DIR, help='Output directory for plots.')
+    parser.add_argument('--shards', default='', help='Shard ids, e.g. "1,2,3" or "1-5". Auto-discover if empty.')
+    parser.add_argument('--max-points', type=int, default=10000, help='Maximum points per series after sampling.')
+    parser.add_argument('--warmup', type=int, default=50, help='Discard first N requests to bypass startup lag.')
+    args = parser.parse_args()
+
+    shards = parse_shards_arg(args.shards)
+    if not shards:
+        shards = discover_shards(args.runtime_dir)
+
+    if not shards:
+        print(f'未发现任何 shard 目录: {args.runtime_dir}')
+        return
+
+    ok_count = 0
+    for shard_id in shards:
+        if plot_shard(args.runtime_dir, args.output_dir, shard_id, max_points=args.max_points, warmup_count=args.warmup):
+            ok_count += 1
+
+    print('========================================================')
+    print(f'绘图完成: 成功 {ok_count}/{len(shards)} 个 shard')
+    print(f'输出目录: {args.output_dir}')
+
 
 if __name__ == '__main__':
-    # 从 1 到 3，遍历 Shard
-    for shard_id in range(1, 4):
-        plot_shard(shard_id)
+    main()

@@ -1,0 +1,1 @@
+sed -i -e '75,85s/if (channel.Init(leader.addr, NULL) != 0)/brpc::ChannelOptions opts;\n        opts.connection_type = "pooled";\n        opts.connect_timeout_ms = 5000;\n        opts.timeout_ms = 10000;\n        if (channel.Init(leader.addr, \&opts) != 0)/g' /home/xiaoqing_wen/braft/src/braft/transaction_coordinator.cpp

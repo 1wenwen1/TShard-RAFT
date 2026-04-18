@@ -80,6 +80,7 @@ inline constexpr SubmitTxResponse::Impl_::Impl_(
         message_(
             &::google::protobuf::internal::fixed_address_empty_string,
             ::_pbi::ConstantInitialized()),
+        server_latency_us_{::int64_t{0}},
         success_{false} {}
 
 template <typename>
@@ -108,6 +109,7 @@ inline constexpr StoreChunkResponse::Impl_::Impl_(
         message_(
             &::google::protobuf::internal::fixed_address_empty_string,
             ::_pbi::ConstantInitialized()),
+        server_latency_us_{::int64_t{0}},
         success_{false} {}
 
 template <typename>
@@ -209,6 +211,7 @@ inline constexpr PrepareResponse::Impl_::Impl_(
         message_(
             &::google::protobuf::internal::fixed_address_empty_string,
             ::_pbi::ConstantInitialized()),
+        server_latency_us_{::int64_t{0}},
         vote_{false} {}
 
 template <typename>
@@ -669,8 +672,10 @@ const ::uint32_t
         ~0u,  // no sizeof(Split)
         PROTOBUF_FIELD_OFFSET(::transaction::PrepareResponse, _impl_.vote_),
         PROTOBUF_FIELD_OFFSET(::transaction::PrepareResponse, _impl_.message_),
-        1,
+        PROTOBUF_FIELD_OFFSET(::transaction::PrepareResponse, _impl_.server_latency_us_),
+        2,
         0,
+        1,
         PROTOBUF_FIELD_OFFSET(::transaction::CommitRequest, _impl_._has_bits_),
         PROTOBUF_FIELD_OFFSET(::transaction::CommitRequest, _internal_metadata_),
         ~0u,  // no _extensions_
@@ -749,8 +754,10 @@ const ::uint32_t
         ~0u,  // no sizeof(Split)
         PROTOBUF_FIELD_OFFSET(::transaction::SubmitTxResponse, _impl_.success_),
         PROTOBUF_FIELD_OFFSET(::transaction::SubmitTxResponse, _impl_.message_),
-        1,
+        PROTOBUF_FIELD_OFFSET(::transaction::SubmitTxResponse, _impl_.server_latency_us_),
+        2,
         0,
+        1,
         PROTOBUF_FIELD_OFFSET(::transaction::AccountQueryRequest, _impl_._has_bits_),
         PROTOBUF_FIELD_OFFSET(::transaction::AccountQueryRequest, _internal_metadata_),
         ~0u,  // no _extensions_
@@ -799,8 +806,10 @@ const ::uint32_t
         ~0u,  // no sizeof(Split)
         PROTOBUF_FIELD_OFFSET(::transaction::StoreChunkResponse, _impl_.success_),
         PROTOBUF_FIELD_OFFSET(::transaction::StoreChunkResponse, _impl_.message_),
-        1,
+        PROTOBUF_FIELD_OFFSET(::transaction::StoreChunkResponse, _impl_.server_latency_us_),
+        2,
         0,
+        1,
         PROTOBUF_FIELD_OFFSET(::transaction::GetChunkRequest, _impl_._has_bits_),
         PROTOBUF_FIELD_OFFSET(::transaction::GetChunkRequest, _internal_metadata_),
         ~0u,  // no _extensions_
@@ -835,20 +844,20 @@ static const ::_pbi::MigrationSchema
         {28, 42, -1, sizeof(::transaction::BlockHeader)},
         {48, 63, -1, sizeof(::transaction::Receipt)},
         {70, 81, -1, sizeof(::transaction::PrepareRequest)},
-        {84, 94, -1, sizeof(::transaction::PrepareResponse)},
-        {96, 105, -1, sizeof(::transaction::CommitRequest)},
-        {106, 115, -1, sizeof(::transaction::CommitResponse)},
-        {116, 125, -1, sizeof(::transaction::AbortRequest)},
-        {126, 135, -1, sizeof(::transaction::AbortResponse)},
-        {136, 149, -1, sizeof(::transaction::Block)},
-        {154, 163, -1, sizeof(::transaction::SubmitTxRequest)},
-        {164, 174, -1, sizeof(::transaction::SubmitTxResponse)},
-        {176, 185, -1, sizeof(::transaction::AccountQueryRequest)},
-        {186, 196, -1, sizeof(::transaction::AccountQueryResponse)},
-        {198, 210, -1, sizeof(::transaction::StoreChunkRequest)},
-        {214, 224, -1, sizeof(::transaction::StoreChunkResponse)},
-        {226, 236, -1, sizeof(::transaction::GetChunkRequest)},
-        {238, 249, -1, sizeof(::transaction::GetChunkResponse)},
+        {84, 95, -1, sizeof(::transaction::PrepareResponse)},
+        {98, 107, -1, sizeof(::transaction::CommitRequest)},
+        {108, 117, -1, sizeof(::transaction::CommitResponse)},
+        {118, 127, -1, sizeof(::transaction::AbortRequest)},
+        {128, 137, -1, sizeof(::transaction::AbortResponse)},
+        {138, 151, -1, sizeof(::transaction::Block)},
+        {156, 165, -1, sizeof(::transaction::SubmitTxRequest)},
+        {166, 177, -1, sizeof(::transaction::SubmitTxResponse)},
+        {180, 189, -1, sizeof(::transaction::AccountQueryRequest)},
+        {190, 200, -1, sizeof(::transaction::AccountQueryResponse)},
+        {202, 214, -1, sizeof(::transaction::StoreChunkRequest)},
+        {218, 229, -1, sizeof(::transaction::StoreChunkResponse)},
+        {232, 242, -1, sizeof(::transaction::GetChunkRequest)},
+        {244, 255, -1, sizeof(::transaction::GetChunkResponse)},
 };
 static const ::_pb::Message* const file_default_instances[] = {
     &::transaction::_Transaction_default_instance_._instance,
@@ -886,50 +895,52 @@ const char descriptor_table_protodef_transaction_2eproto[] ABSL_ATTRIBUTE_SECTIO
     "\030\004 \002(\003\022\022\n\nfrom_shard\030\005 \002(\t\022\020\n\010to_shard\030\006"
     " \002(\t\022\016\n\006status\030\007 \002(\010\"`\n\016PrepareRequest\022\r"
     "\n\005tx_id\030\001 \002(\t\022$\n\002tx\030\002 \002(\0132\030.transaction."
-    "Transaction\022\031\n\021coordinator_shard\030\003 \002(\t\"0"
+    "Transaction\022\031\n\021coordinator_shard\030\003 \002(\t\"K"
     "\n\017PrepareResponse\022\014\n\004vote\030\001 \002(\010\022\017\n\007messa"
-    "ge\030\002 \001(\t\"\036\n\rCommitRequest\022\r\n\005tx_id\030\001 \002(\t"
-    "\"!\n\016CommitResponse\022\017\n\007success\030\001 \002(\010\"\035\n\014A"
-    "bortRequest\022\r\n\005tx_id\030\001 \002(\t\" \n\rAbortRespo"
-    "nse\022\017\n\007success\030\001 \002(\010\"\337\001\n\005Block\022(\n\006header"
-    "\030\001 \002(\0132\030.transaction.BlockHeader\022%\n\003txs\030"
-    "\002 \003(\0132\030.transaction.Transaction\022-\n\010prepa"
-    "res\030\003 \003(\0132\033.transaction.PrepareRequest\022+"
-    "\n\007commits\030\004 \003(\0132\032.transaction.CommitRequ"
-    "est\022)\n\006aborts\030\005 \003(\0132\031.transaction.AbortR"
-    "equest\"7\n\017SubmitTxRequest\022$\n\002tx\030\001 \002(\0132\030."
-    "transaction.Transaction\"4\n\020SubmitTxRespo"
-    "nse\022\017\n\007success\030\001 \002(\010\022\017\n\007message\030\002 \001(\t\"&\n"
-    "\023AccountQueryRequest\022\017\n\007account\030\001 \002(\t\"6\n"
-    "\024AccountQueryResponse\022\017\n\007balance\030\001 \002(\003\022\r"
-    "\n\005nonce\030\002 \002(\004\"h\n\021StoreChunkRequest\022\024\n\014bl"
-    "ock_height\030\001 \002(\003\022\023\n\013chunk_index\030\002 \002(\005\022\022\n"
-    "\nchunk_data\030\003 \002(\014\022\024\n\014source_shard\030\004 \002(\t\""
-    "6\n\022StoreChunkResponse\022\017\n\007success\030\001 \002(\010\022\017"
-    "\n\007message\030\002 \001(\t\"<\n\017GetChunkRequest\022\024\n\014bl"
-    "ock_height\030\001 \002(\003\022\023\n\013chunk_index\030\002 \002(\005\"H\n"
-    "\020GetChunkResponse\022\017\n\007success\030\001 \002(\010\022\022\n\nch"
-    "unk_data\030\002 \001(\014\022\017\n\007message\030\003 \001(\t2\222\004\n\021Bloc"
-    "kchainService\022G\n\010SubmitTx\022\034.transaction."
-    "SubmitTxRequest\032\035.transaction.SubmitTxRe"
-    "sponse\022S\n\014QueryAccount\022 .transaction.Acc"
-    "ountQueryRequest\032!.transaction.AccountQu"
-    "eryResponse\022M\n\nStoreChunk\022\036.transaction."
-    "StoreChunkRequest\032\037.transaction.StoreChu"
-    "nkResponse\022G\n\010GetChunk\022\034.transaction.Get"
-    "ChunkRequest\032\035.transaction.GetChunkRespo"
-    "nse\022D\n\007Prepare\022\033.transaction.PrepareRequ"
-    "est\032\034.transaction.PrepareResponse\022A\n\006Com"
-    "mit\022\032.transaction.CommitRequest\032\033.transa"
-    "ction.CommitResponse\022>\n\005Abort\022\031.transact"
-    "ion.AbortRequest\032\032.transaction.AbortResp"
-    "onseB\003\200\001\001"
+    "ge\030\002 \001(\t\022\031\n\021server_latency_us\030\003 \001(\003\"\036\n\rC"
+    "ommitRequest\022\r\n\005tx_id\030\001 \002(\t\"!\n\016CommitRes"
+    "ponse\022\017\n\007success\030\001 \002(\010\"\035\n\014AbortRequest\022\r"
+    "\n\005tx_id\030\001 \002(\t\" \n\rAbortResponse\022\017\n\007succes"
+    "s\030\001 \002(\010\"\337\001\n\005Block\022(\n\006header\030\001 \002(\0132\030.tran"
+    "saction.BlockHeader\022%\n\003txs\030\002 \003(\0132\030.trans"
+    "action.Transaction\022-\n\010prepares\030\003 \003(\0132\033.t"
+    "ransaction.PrepareRequest\022+\n\007commits\030\004 \003"
+    "(\0132\032.transaction.CommitRequest\022)\n\006aborts"
+    "\030\005 \003(\0132\031.transaction.AbortRequest\"7\n\017Sub"
+    "mitTxRequest\022$\n\002tx\030\001 \002(\0132\030.transaction.T"
+    "ransaction\"O\n\020SubmitTxResponse\022\017\n\007succes"
+    "s\030\001 \002(\010\022\017\n\007message\030\002 \001(\t\022\031\n\021server_laten"
+    "cy_us\030\003 \001(\003\"&\n\023AccountQueryRequest\022\017\n\007ac"
+    "count\030\001 \002(\t\"6\n\024AccountQueryResponse\022\017\n\007b"
+    "alance\030\001 \002(\003\022\r\n\005nonce\030\002 \002(\004\"h\n\021StoreChun"
+    "kRequest\022\024\n\014block_height\030\001 \002(\003\022\023\n\013chunk_"
+    "index\030\002 \002(\005\022\022\n\nchunk_data\030\003 \002(\014\022\024\n\014sourc"
+    "e_shard\030\004 \002(\t\"Q\n\022StoreChunkResponse\022\017\n\007s"
+    "uccess\030\001 \002(\010\022\017\n\007message\030\002 \001(\t\022\031\n\021server_"
+    "latency_us\030\003 \001(\003\"<\n\017GetChunkRequest\022\024\n\014b"
+    "lock_height\030\001 \002(\003\022\023\n\013chunk_index\030\002 \002(\005\"H"
+    "\n\020GetChunkResponse\022\017\n\007success\030\001 \002(\010\022\022\n\nc"
+    "hunk_data\030\002 \001(\014\022\017\n\007message\030\003 \001(\t2\222\004\n\021Blo"
+    "ckchainService\022G\n\010SubmitTx\022\034.transaction"
+    ".SubmitTxRequest\032\035.transaction.SubmitTxR"
+    "esponse\022S\n\014QueryAccount\022 .transaction.Ac"
+    "countQueryRequest\032!.transaction.AccountQ"
+    "ueryResponse\022M\n\nStoreChunk\022\036.transaction"
+    ".StoreChunkRequest\032\037.transaction.StoreCh"
+    "unkResponse\022G\n\010GetChunk\022\034.transaction.Ge"
+    "tChunkRequest\032\035.transaction.GetChunkResp"
+    "onse\022D\n\007Prepare\022\033.transaction.PrepareReq"
+    "uest\032\034.transaction.PrepareResponse\022A\n\006Co"
+    "mmit\022\032.transaction.CommitRequest\032\033.trans"
+    "action.CommitResponse\022>\n\005Abort\022\031.transac"
+    "tion.AbortRequest\032\032.transaction.AbortRes"
+    "ponseB\003\200\001\001"
 };
 static ::absl::once_flag descriptor_table_transaction_2eproto_once;
 PROTOBUF_CONSTINIT const ::_pbi::DescriptorTable descriptor_table_transaction_2eproto = {
     false,
     false,
-    2049,
+    2130,
     descriptor_table_protodef_transaction_2eproto,
     "transaction.proto",
     &descriptor_table_transaction_2eproto_once,
@@ -2677,7 +2688,7 @@ class PrepareResponse::_Internal {
   static constexpr ::int32_t kHasBitsOffset =
       8 * PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_._has_bits_);
   static bool MissingRequiredFields(const HasBits& has_bits) {
-    return ((has_bits[0] & 0x00000002) ^ 0x00000002) != 0;
+    return ((has_bits[0] & 0x00000004) ^ 0x00000004) != 0;
   }
 };
 
@@ -2710,7 +2721,13 @@ PrepareResponse::PrepareResponse(
   _internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  _impl_.vote_ = from._impl_.vote_;
+  ::memcpy(reinterpret_cast<char *>(&_impl_) +
+               offsetof(Impl_, server_latency_us_),
+           reinterpret_cast<const char *>(&from._impl_) +
+               offsetof(Impl_, server_latency_us_),
+           offsetof(Impl_, vote_) -
+               offsetof(Impl_, server_latency_us_) +
+               sizeof(Impl_::vote_));
 
   // @@protoc_insertion_point(copy_constructor:transaction.PrepareResponse)
 }
@@ -2722,7 +2739,12 @@ inline PROTOBUF_NDEBUG_INLINE PrepareResponse::Impl_::Impl_(
 
 inline void PrepareResponse::SharedCtor(::_pb::Arena* arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
-  _impl_.vote_ = {};
+  ::memset(reinterpret_cast<char *>(&_impl_) +
+               offsetof(Impl_, server_latency_us_),
+           0,
+           offsetof(Impl_, vote_) -
+               offsetof(Impl_, server_latency_us_) +
+               sizeof(Impl_::vote_));
 }
 PrepareResponse::~PrepareResponse() {
   // @@protoc_insertion_point(destructor:transaction.PrepareResponse)
@@ -2772,15 +2794,15 @@ const ::google::protobuf::internal::ClassData* PrepareResponse::GetClassData() c
   return _class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<1, 2, 0, 43, 2> PrepareResponse::_table_ = {
+const ::_pbi::TcParseTable<2, 3, 0, 43, 2> PrepareResponse::_table_ = {
   {
     PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_._has_bits_),
     0, // no _extensions_
-    2, 8,  // max_field_number, fast_idx_mask
+    3, 24,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294967292,  // skipmap
+    4294967288,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    2,  // num_field_entries
+    3,  // num_field_entries
     0,  // num_aux_entries
     offsetof(decltype(_table_), field_names),  // no aux_entries
     _class_data_.base(),
@@ -2790,21 +2812,28 @@ const ::_pbi::TcParseTable<1, 2, 0, 43, 2> PrepareResponse::_table_ = {
     ::_pbi::TcParser::GetTable<::transaction::PrepareResponse>(),  // to_prefetch
     #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
   }, {{
+    {::_pbi::TcParser::MiniParse, {}},
+    // required bool vote = 1;
+    {::_pbi::TcParser::SingularVarintNoZag1<bool, offsetof(PrepareResponse, _impl_.vote_), 2>(),
+     {8, 2, 0, PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.vote_)}},
     // optional string message = 2;
     {::_pbi::TcParser::FastSS1,
      {18, 0, 0, PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.message_)}},
-    // required bool vote = 1;
-    {::_pbi::TcParser::SingularVarintNoZag1<bool, offsetof(PrepareResponse, _impl_.vote_), 1>(),
-     {8, 1, 0, PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.vote_)}},
+    // optional int64 server_latency_us = 3;
+    {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(PrepareResponse, _impl_.server_latency_us_), 1>(),
+     {24, 1, 0, PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.server_latency_us_)}},
   }}, {{
     65535, 65535
   }}, {{
     // required bool vote = 1;
-    {PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.vote_), _Internal::kHasBitsOffset + 1, 0,
+    {PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.vote_), _Internal::kHasBitsOffset + 2, 0,
     (0 | ::_fl::kFcOptional | ::_fl::kBool)},
     // optional string message = 2;
     {PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.message_), _Internal::kHasBitsOffset + 0, 0,
     (0 | ::_fl::kFcOptional | ::_fl::kRawString | ::_fl::kRepAString)},
+    // optional int64 server_latency_us = 3;
+    {PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.server_latency_us_), _Internal::kHasBitsOffset + 1, 0,
+    (0 | ::_fl::kFcOptional | ::_fl::kInt64)},
   }},
   // no aux_entries
   {{
@@ -2825,7 +2854,11 @@ PROTOBUF_NOINLINE void PrepareResponse::Clear() {
   if (cached_has_bits & 0x00000001u) {
     _impl_.message_.ClearNonDefaultToEmpty();
   }
-  _impl_.vote_ = false;
+  if (cached_has_bits & 0x00000006u) {
+    ::memset(&_impl_.server_latency_us_, 0, static_cast<::size_t>(
+        reinterpret_cast<char*>(&_impl_.vote_) -
+        reinterpret_cast<char*>(&_impl_.server_latency_us_)) + sizeof(_impl_.vote_));
+  }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
 }
@@ -2847,7 +2880,7 @@ PROTOBUF_NOINLINE void PrepareResponse::Clear() {
 
           cached_has_bits = this_._impl_._has_bits_[0];
           // required bool vote = 1;
-          if (cached_has_bits & 0x00000002u) {
+          if (cached_has_bits & 0x00000004u) {
             target = stream->EnsureSpace(target);
             target = ::_pbi::WireFormatLite::WriteBoolToArray(
                 1, this_._internal_vote(), target);
@@ -2859,6 +2892,13 @@ PROTOBUF_NOINLINE void PrepareResponse::Clear() {
             ::google::protobuf::internal::WireFormat::VerifyUTF8StringNamedField(_s.data(), static_cast<int>(_s.length()), ::google::protobuf::internal::WireFormat::SERIALIZE,
                                         "transaction.PrepareResponse.message");
             target = stream->WriteStringMaybeAliased(2, _s, target);
+          }
+
+          // optional int64 server_latency_us = 3;
+          if (cached_has_bits & 0x00000002u) {
+            target = ::google::protobuf::internal::WireFormatLite::
+                WriteInt64ToArrayWithField<3>(
+                    stream, this_._internal_server_latency_us(), target);
           }
 
           if (PROTOBUF_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
@@ -2885,17 +2925,22 @@ PROTOBUF_NOINLINE void PrepareResponse::Clear() {
           (void)cached_has_bits;
 
           ::_pbi::Prefetch5LinesFrom7Lines(&this_);
-           {
+          cached_has_bits = this_._impl_._has_bits_[0];
+          if (cached_has_bits & 0x00000003u) {
             // optional string message = 2;
-            cached_has_bits = this_._impl_._has_bits_[0];
             if (cached_has_bits & 0x00000001u) {
               total_size += 1 + ::google::protobuf::internal::WireFormatLite::StringSize(
                                               this_._internal_message());
             }
+            // optional int64 server_latency_us = 3;
+            if (cached_has_bits & 0x00000002u) {
+              total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(
+                  this_._internal_server_latency_us());
+            }
           }
            {
             // required bool vote = 1;
-            if (cached_has_bits & 0x00000002u) {
+            if (cached_has_bits & 0x00000004u) {
               total_size += 2;
             }
           }
@@ -2912,11 +2957,14 @@ void PrepareResponse::MergeImpl(::google::protobuf::MessageLite& to_msg, const :
   (void) cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (cached_has_bits & 0x00000003u) {
+  if (cached_has_bits & 0x00000007u) {
     if (cached_has_bits & 0x00000001u) {
       _this->_internal_set_message(from._internal_message());
     }
     if (cached_has_bits & 0x00000002u) {
+      _this->_impl_.server_latency_us_ = from._impl_.server_latency_us_;
+    }
+    if (cached_has_bits & 0x00000004u) {
       _this->_impl_.vote_ = from._impl_.vote_;
     }
   }
@@ -2947,7 +2995,12 @@ void PrepareResponse::InternalSwap(PrepareResponse* PROTOBUF_RESTRICT other) {
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.message_, &other->_impl_.message_, arena);
-        swap(_impl_.vote_, other->_impl_.vote_);
+  ::google::protobuf::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.vote_)
+      + sizeof(PrepareResponse::_impl_.vote_)
+      - PROTOBUF_FIELD_OFFSET(PrepareResponse, _impl_.server_latency_us_)>(
+          reinterpret_cast<char*>(&_impl_.server_latency_us_),
+          reinterpret_cast<char*>(&other->_impl_.server_latency_us_));
 }
 
 ::google::protobuf::Metadata PrepareResponse::GetMetadata() const {
@@ -4618,7 +4671,7 @@ class SubmitTxResponse::_Internal {
   static constexpr ::int32_t kHasBitsOffset =
       8 * PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_._has_bits_);
   static bool MissingRequiredFields(const HasBits& has_bits) {
-    return ((has_bits[0] & 0x00000002) ^ 0x00000002) != 0;
+    return ((has_bits[0] & 0x00000004) ^ 0x00000004) != 0;
   }
 };
 
@@ -4651,7 +4704,13 @@ SubmitTxResponse::SubmitTxResponse(
   _internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  _impl_.success_ = from._impl_.success_;
+  ::memcpy(reinterpret_cast<char *>(&_impl_) +
+               offsetof(Impl_, server_latency_us_),
+           reinterpret_cast<const char *>(&from._impl_) +
+               offsetof(Impl_, server_latency_us_),
+           offsetof(Impl_, success_) -
+               offsetof(Impl_, server_latency_us_) +
+               sizeof(Impl_::success_));
 
   // @@protoc_insertion_point(copy_constructor:transaction.SubmitTxResponse)
 }
@@ -4663,7 +4722,12 @@ inline PROTOBUF_NDEBUG_INLINE SubmitTxResponse::Impl_::Impl_(
 
 inline void SubmitTxResponse::SharedCtor(::_pb::Arena* arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
-  _impl_.success_ = {};
+  ::memset(reinterpret_cast<char *>(&_impl_) +
+               offsetof(Impl_, server_latency_us_),
+           0,
+           offsetof(Impl_, success_) -
+               offsetof(Impl_, server_latency_us_) +
+               sizeof(Impl_::success_));
 }
 SubmitTxResponse::~SubmitTxResponse() {
   // @@protoc_insertion_point(destructor:transaction.SubmitTxResponse)
@@ -4713,15 +4777,15 @@ const ::google::protobuf::internal::ClassData* SubmitTxResponse::GetClassData() 
   return _class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<1, 2, 0, 44, 2> SubmitTxResponse::_table_ = {
+const ::_pbi::TcParseTable<2, 3, 0, 44, 2> SubmitTxResponse::_table_ = {
   {
     PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_._has_bits_),
     0, // no _extensions_
-    2, 8,  // max_field_number, fast_idx_mask
+    3, 24,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294967292,  // skipmap
+    4294967288,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    2,  // num_field_entries
+    3,  // num_field_entries
     0,  // num_aux_entries
     offsetof(decltype(_table_), field_names),  // no aux_entries
     _class_data_.base(),
@@ -4731,21 +4795,28 @@ const ::_pbi::TcParseTable<1, 2, 0, 44, 2> SubmitTxResponse::_table_ = {
     ::_pbi::TcParser::GetTable<::transaction::SubmitTxResponse>(),  // to_prefetch
     #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
   }, {{
+    {::_pbi::TcParser::MiniParse, {}},
+    // required bool success = 1;
+    {::_pbi::TcParser::SingularVarintNoZag1<bool, offsetof(SubmitTxResponse, _impl_.success_), 2>(),
+     {8, 2, 0, PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.success_)}},
     // optional string message = 2;
     {::_pbi::TcParser::FastSS1,
      {18, 0, 0, PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.message_)}},
-    // required bool success = 1;
-    {::_pbi::TcParser::SingularVarintNoZag1<bool, offsetof(SubmitTxResponse, _impl_.success_), 1>(),
-     {8, 1, 0, PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.success_)}},
+    // optional int64 server_latency_us = 3;
+    {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(SubmitTxResponse, _impl_.server_latency_us_), 1>(),
+     {24, 1, 0, PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.server_latency_us_)}},
   }}, {{
     65535, 65535
   }}, {{
     // required bool success = 1;
-    {PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.success_), _Internal::kHasBitsOffset + 1, 0,
+    {PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.success_), _Internal::kHasBitsOffset + 2, 0,
     (0 | ::_fl::kFcOptional | ::_fl::kBool)},
     // optional string message = 2;
     {PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.message_), _Internal::kHasBitsOffset + 0, 0,
     (0 | ::_fl::kFcOptional | ::_fl::kRawString | ::_fl::kRepAString)},
+    // optional int64 server_latency_us = 3;
+    {PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.server_latency_us_), _Internal::kHasBitsOffset + 1, 0,
+    (0 | ::_fl::kFcOptional | ::_fl::kInt64)},
   }},
   // no aux_entries
   {{
@@ -4766,7 +4837,11 @@ PROTOBUF_NOINLINE void SubmitTxResponse::Clear() {
   if (cached_has_bits & 0x00000001u) {
     _impl_.message_.ClearNonDefaultToEmpty();
   }
-  _impl_.success_ = false;
+  if (cached_has_bits & 0x00000006u) {
+    ::memset(&_impl_.server_latency_us_, 0, static_cast<::size_t>(
+        reinterpret_cast<char*>(&_impl_.success_) -
+        reinterpret_cast<char*>(&_impl_.server_latency_us_)) + sizeof(_impl_.success_));
+  }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
 }
@@ -4788,7 +4863,7 @@ PROTOBUF_NOINLINE void SubmitTxResponse::Clear() {
 
           cached_has_bits = this_._impl_._has_bits_[0];
           // required bool success = 1;
-          if (cached_has_bits & 0x00000002u) {
+          if (cached_has_bits & 0x00000004u) {
             target = stream->EnsureSpace(target);
             target = ::_pbi::WireFormatLite::WriteBoolToArray(
                 1, this_._internal_success(), target);
@@ -4800,6 +4875,13 @@ PROTOBUF_NOINLINE void SubmitTxResponse::Clear() {
             ::google::protobuf::internal::WireFormat::VerifyUTF8StringNamedField(_s.data(), static_cast<int>(_s.length()), ::google::protobuf::internal::WireFormat::SERIALIZE,
                                         "transaction.SubmitTxResponse.message");
             target = stream->WriteStringMaybeAliased(2, _s, target);
+          }
+
+          // optional int64 server_latency_us = 3;
+          if (cached_has_bits & 0x00000002u) {
+            target = ::google::protobuf::internal::WireFormatLite::
+                WriteInt64ToArrayWithField<3>(
+                    stream, this_._internal_server_latency_us(), target);
           }
 
           if (PROTOBUF_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
@@ -4826,17 +4908,22 @@ PROTOBUF_NOINLINE void SubmitTxResponse::Clear() {
           (void)cached_has_bits;
 
           ::_pbi::Prefetch5LinesFrom7Lines(&this_);
-           {
+          cached_has_bits = this_._impl_._has_bits_[0];
+          if (cached_has_bits & 0x00000003u) {
             // optional string message = 2;
-            cached_has_bits = this_._impl_._has_bits_[0];
             if (cached_has_bits & 0x00000001u) {
               total_size += 1 + ::google::protobuf::internal::WireFormatLite::StringSize(
                                               this_._internal_message());
             }
+            // optional int64 server_latency_us = 3;
+            if (cached_has_bits & 0x00000002u) {
+              total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(
+                  this_._internal_server_latency_us());
+            }
           }
            {
             // required bool success = 1;
-            if (cached_has_bits & 0x00000002u) {
+            if (cached_has_bits & 0x00000004u) {
               total_size += 2;
             }
           }
@@ -4853,11 +4940,14 @@ void SubmitTxResponse::MergeImpl(::google::protobuf::MessageLite& to_msg, const 
   (void) cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (cached_has_bits & 0x00000003u) {
+  if (cached_has_bits & 0x00000007u) {
     if (cached_has_bits & 0x00000001u) {
       _this->_internal_set_message(from._internal_message());
     }
     if (cached_has_bits & 0x00000002u) {
+      _this->_impl_.server_latency_us_ = from._impl_.server_latency_us_;
+    }
+    if (cached_has_bits & 0x00000004u) {
       _this->_impl_.success_ = from._impl_.success_;
     }
   }
@@ -4888,7 +4978,12 @@ void SubmitTxResponse::InternalSwap(SubmitTxResponse* PROTOBUF_RESTRICT other) {
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.message_, &other->_impl_.message_, arena);
-        swap(_impl_.success_, other->_impl_.success_);
+  ::google::protobuf::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.success_)
+      + sizeof(SubmitTxResponse::_impl_.success_)
+      - PROTOBUF_FIELD_OFFSET(SubmitTxResponse, _impl_.server_latency_us_)>(
+          reinterpret_cast<char*>(&_impl_.server_latency_us_),
+          reinterpret_cast<char*>(&other->_impl_.server_latency_us_));
 }
 
 ::google::protobuf::Metadata SubmitTxResponse::GetMetadata() const {
@@ -5780,7 +5875,7 @@ class StoreChunkResponse::_Internal {
   static constexpr ::int32_t kHasBitsOffset =
       8 * PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_._has_bits_);
   static bool MissingRequiredFields(const HasBits& has_bits) {
-    return ((has_bits[0] & 0x00000002) ^ 0x00000002) != 0;
+    return ((has_bits[0] & 0x00000004) ^ 0x00000004) != 0;
   }
 };
 
@@ -5813,7 +5908,13 @@ StoreChunkResponse::StoreChunkResponse(
   _internal_metadata_.MergeFrom<::google::protobuf::UnknownFieldSet>(
       from._internal_metadata_);
   new (&_impl_) Impl_(internal_visibility(), arena, from._impl_, from);
-  _impl_.success_ = from._impl_.success_;
+  ::memcpy(reinterpret_cast<char *>(&_impl_) +
+               offsetof(Impl_, server_latency_us_),
+           reinterpret_cast<const char *>(&from._impl_) +
+               offsetof(Impl_, server_latency_us_),
+           offsetof(Impl_, success_) -
+               offsetof(Impl_, server_latency_us_) +
+               sizeof(Impl_::success_));
 
   // @@protoc_insertion_point(copy_constructor:transaction.StoreChunkResponse)
 }
@@ -5825,7 +5926,12 @@ inline PROTOBUF_NDEBUG_INLINE StoreChunkResponse::Impl_::Impl_(
 
 inline void StoreChunkResponse::SharedCtor(::_pb::Arena* arena) {
   new (&_impl_) Impl_(internal_visibility(), arena);
-  _impl_.success_ = {};
+  ::memset(reinterpret_cast<char *>(&_impl_) +
+               offsetof(Impl_, server_latency_us_),
+           0,
+           offsetof(Impl_, success_) -
+               offsetof(Impl_, server_latency_us_) +
+               sizeof(Impl_::success_));
 }
 StoreChunkResponse::~StoreChunkResponse() {
   // @@protoc_insertion_point(destructor:transaction.StoreChunkResponse)
@@ -5875,15 +5981,15 @@ const ::google::protobuf::internal::ClassData* StoreChunkResponse::GetClassData(
   return _class_data_.base();
 }
 PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1
-const ::_pbi::TcParseTable<1, 2, 0, 46, 2> StoreChunkResponse::_table_ = {
+const ::_pbi::TcParseTable<2, 3, 0, 46, 2> StoreChunkResponse::_table_ = {
   {
     PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_._has_bits_),
     0, // no _extensions_
-    2, 8,  // max_field_number, fast_idx_mask
+    3, 24,  // max_field_number, fast_idx_mask
     offsetof(decltype(_table_), field_lookup_table),
-    4294967292,  // skipmap
+    4294967288,  // skipmap
     offsetof(decltype(_table_), field_entries),
-    2,  // num_field_entries
+    3,  // num_field_entries
     0,  // num_aux_entries
     offsetof(decltype(_table_), field_names),  // no aux_entries
     _class_data_.base(),
@@ -5893,21 +5999,28 @@ const ::_pbi::TcParseTable<1, 2, 0, 46, 2> StoreChunkResponse::_table_ = {
     ::_pbi::TcParser::GetTable<::transaction::StoreChunkResponse>(),  // to_prefetch
     #endif  // PROTOBUF_PREFETCH_PARSE_TABLE
   }, {{
+    {::_pbi::TcParser::MiniParse, {}},
+    // required bool success = 1;
+    {::_pbi::TcParser::SingularVarintNoZag1<bool, offsetof(StoreChunkResponse, _impl_.success_), 2>(),
+     {8, 2, 0, PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.success_)}},
     // optional string message = 2;
     {::_pbi::TcParser::FastSS1,
      {18, 0, 0, PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.message_)}},
-    // required bool success = 1;
-    {::_pbi::TcParser::SingularVarintNoZag1<bool, offsetof(StoreChunkResponse, _impl_.success_), 1>(),
-     {8, 1, 0, PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.success_)}},
+    // optional int64 server_latency_us = 3;
+    {::_pbi::TcParser::SingularVarintNoZag1<::uint64_t, offsetof(StoreChunkResponse, _impl_.server_latency_us_), 1>(),
+     {24, 1, 0, PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.server_latency_us_)}},
   }}, {{
     65535, 65535
   }}, {{
     // required bool success = 1;
-    {PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.success_), _Internal::kHasBitsOffset + 1, 0,
+    {PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.success_), _Internal::kHasBitsOffset + 2, 0,
     (0 | ::_fl::kFcOptional | ::_fl::kBool)},
     // optional string message = 2;
     {PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.message_), _Internal::kHasBitsOffset + 0, 0,
     (0 | ::_fl::kFcOptional | ::_fl::kRawString | ::_fl::kRepAString)},
+    // optional int64 server_latency_us = 3;
+    {PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.server_latency_us_), _Internal::kHasBitsOffset + 1, 0,
+    (0 | ::_fl::kFcOptional | ::_fl::kInt64)},
   }},
   // no aux_entries
   {{
@@ -5928,7 +6041,11 @@ PROTOBUF_NOINLINE void StoreChunkResponse::Clear() {
   if (cached_has_bits & 0x00000001u) {
     _impl_.message_.ClearNonDefaultToEmpty();
   }
-  _impl_.success_ = false;
+  if (cached_has_bits & 0x00000006u) {
+    ::memset(&_impl_.server_latency_us_, 0, static_cast<::size_t>(
+        reinterpret_cast<char*>(&_impl_.success_) -
+        reinterpret_cast<char*>(&_impl_.server_latency_us_)) + sizeof(_impl_.success_));
+  }
   _impl_._has_bits_.Clear();
   _internal_metadata_.Clear<::google::protobuf::UnknownFieldSet>();
 }
@@ -5950,7 +6067,7 @@ PROTOBUF_NOINLINE void StoreChunkResponse::Clear() {
 
           cached_has_bits = this_._impl_._has_bits_[0];
           // required bool success = 1;
-          if (cached_has_bits & 0x00000002u) {
+          if (cached_has_bits & 0x00000004u) {
             target = stream->EnsureSpace(target);
             target = ::_pbi::WireFormatLite::WriteBoolToArray(
                 1, this_._internal_success(), target);
@@ -5962,6 +6079,13 @@ PROTOBUF_NOINLINE void StoreChunkResponse::Clear() {
             ::google::protobuf::internal::WireFormat::VerifyUTF8StringNamedField(_s.data(), static_cast<int>(_s.length()), ::google::protobuf::internal::WireFormat::SERIALIZE,
                                         "transaction.StoreChunkResponse.message");
             target = stream->WriteStringMaybeAliased(2, _s, target);
+          }
+
+          // optional int64 server_latency_us = 3;
+          if (cached_has_bits & 0x00000002u) {
+            target = ::google::protobuf::internal::WireFormatLite::
+                WriteInt64ToArrayWithField<3>(
+                    stream, this_._internal_server_latency_us(), target);
           }
 
           if (PROTOBUF_PREDICT_FALSE(this_._internal_metadata_.have_unknown_fields())) {
@@ -5988,17 +6112,22 @@ PROTOBUF_NOINLINE void StoreChunkResponse::Clear() {
           (void)cached_has_bits;
 
           ::_pbi::Prefetch5LinesFrom7Lines(&this_);
-           {
+          cached_has_bits = this_._impl_._has_bits_[0];
+          if (cached_has_bits & 0x00000003u) {
             // optional string message = 2;
-            cached_has_bits = this_._impl_._has_bits_[0];
             if (cached_has_bits & 0x00000001u) {
               total_size += 1 + ::google::protobuf::internal::WireFormatLite::StringSize(
                                               this_._internal_message());
             }
+            // optional int64 server_latency_us = 3;
+            if (cached_has_bits & 0x00000002u) {
+              total_size += ::_pbi::WireFormatLite::Int64SizePlusOne(
+                  this_._internal_server_latency_us());
+            }
           }
            {
             // required bool success = 1;
-            if (cached_has_bits & 0x00000002u) {
+            if (cached_has_bits & 0x00000004u) {
               total_size += 2;
             }
           }
@@ -6015,11 +6144,14 @@ void StoreChunkResponse::MergeImpl(::google::protobuf::MessageLite& to_msg, cons
   (void) cached_has_bits;
 
   cached_has_bits = from._impl_._has_bits_[0];
-  if (cached_has_bits & 0x00000003u) {
+  if (cached_has_bits & 0x00000007u) {
     if (cached_has_bits & 0x00000001u) {
       _this->_internal_set_message(from._internal_message());
     }
     if (cached_has_bits & 0x00000002u) {
+      _this->_impl_.server_latency_us_ = from._impl_.server_latency_us_;
+    }
+    if (cached_has_bits & 0x00000004u) {
       _this->_impl_.success_ = from._impl_.success_;
     }
   }
@@ -6050,7 +6182,12 @@ void StoreChunkResponse::InternalSwap(StoreChunkResponse* PROTOBUF_RESTRICT othe
   _internal_metadata_.InternalSwap(&other->_internal_metadata_);
   swap(_impl_._has_bits_[0], other->_impl_._has_bits_[0]);
   ::_pbi::ArenaStringPtr::InternalSwap(&_impl_.message_, &other->_impl_.message_, arena);
-        swap(_impl_.success_, other->_impl_.success_);
+  ::google::protobuf::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.success_)
+      + sizeof(StoreChunkResponse::_impl_.success_)
+      - PROTOBUF_FIELD_OFFSET(StoreChunkResponse, _impl_.server_latency_us_)>(
+          reinterpret_cast<char*>(&_impl_.server_latency_us_),
+          reinterpret_cast<char*>(&other->_impl_.server_latency_us_));
 }
 
 ::google::protobuf::Metadata StoreChunkResponse::GetMetadata() const {

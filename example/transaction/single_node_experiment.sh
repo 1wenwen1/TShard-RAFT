@@ -78,6 +78,7 @@ for ((n=0; n<NODE_PER_SHARD; n++)); do
             -EC_M=${EC_M} \
             -block_interval=${BLOCK_INT} \
             -max_items_per_block=${MAX_ITEMS} \
+            -raft_max_parallel_append_entries_rpc_num=100 \
             -data_path=${DIR}/data \
             -initial_account_num=${ACCOUNT_NUM} \
             -election_timeout_ms=5000 \

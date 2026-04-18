@@ -40,6 +40,7 @@ DEFINE_bool(use_bthread, false, "Use bthread to send requests");
 DEFINE_int32(account_num, 10, "Number of accounts");
 DEFINE_int32(shard_num, 2, "Total number of shards");
 DEFINE_int32(cross_shard_ratio, 0, "Percentage of cross-shard transactions (0-100); 0=intra-shard baseline");
+DEFINE_int32(payload_size, 0, "Size in bytes for the extra random payload");
 DEFINE_string(all_conf, "", "Configuration of all shards, format: Group1:conf1;Group2:conf2...");
 
 // Helper function to manually parse IPv6 addresses with brackets [IPv6]:port:idx
@@ -126,6 +127,7 @@ std::atomic<int64_t> g_total_req(0);
 std::atomic<int64_t> g_sent_req(0);
 std::atomic<int64_t> g_inflight_req(0);
 std::vector<std::string> g_groups;
+std::string g_payload_data;
 std::atomic<bool> g_warmup_done(false);
 
 // 异步回调类：请求到达后在此处理返回结果，不阻塞主发送线程
@@ -231,6 +233,7 @@ static void* sender(void* arg) {
         tx->set_amount(1);
         tx->set_nonce(0);
         tx->set_sender_shard(group);
+        if (FLAGS_payload_size > 0) tx->set_payload(g_payload_data);
         tx->set_receiver_shard(receiver_shard);
         tx->set_start_timestamp_us(loop_start_us); // [CO-fix] use intended dispatch time
 
@@ -263,6 +266,9 @@ static void* sender(void* arg) {
 int main(int argc, char* argv[]) {
     google::ParseCommandLineFlags(&argc, &argv, true);
     butil::AtExitManager exit_manager;
+    if (FLAGS_payload_size > 0) {
+        g_payload_data.resize(FLAGS_payload_size, 'A');
+    }
 
     // Parse all_conf
     std::string s = FLAGS_all_conf;

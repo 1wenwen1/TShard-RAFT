@@ -216,17 +216,33 @@ public:
             braft::ProducedBlock result;
             Block block;
             
+            int64_t now = butil::gettimeofday_us();
             for (const auto& data : txs_data) {
                 Transaction tx;
-                if (tx.ParseFromString(data)) *block.add_txs() = tx;
+                if (tx.ParseFromString(data)) {
+                    *block.add_txs() = tx;
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    if (tx.has_start_timestamp_us()) {
+                        _mempool_latency_map[tx.tx_id()] = now - tx.start_timestamp_us();
+                        _consensus1_start_map[tx.tx_id()] = now;
+                    }
+                }
             }
             for (const auto& data : prepares_data) {
                 PrepareRequest req;
-                if (req.ParseFromString(data)) *block.add_prepares() = req;
+                if (req.ParseFromString(data)) {
+                    *block.add_prepares() = req;
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    _prepare_start_map[req.tx_id()] = now;
+                }
             }
             for (const auto& data : commits_data) {
                 CommitRequest req;
-                if (req.ParseFromString(data)) *block.add_commits() = req;
+                if (req.ParseFromString(data)) {
+                    *block.add_commits() = req;
+                    std::lock_guard<std::mutex> lock(_mutex);
+                    _consensus2_start_map[req.tx_id()] = now;
+                }
             }
             for (const auto& data : aborts_data) {
                 AbortRequest req;
@@ -259,8 +275,8 @@ public:
         // start block production thread in background
         
         // Parse all peers from all_conf for EC distribution
-        std::vector<braft::PeerId> local_peers;
-        std::vector<braft::PeerId> remote_peers;
+        std::vector<std::pair<braft::PeerId, std::string>> local_peers;
+        std::vector<std::pair<braft::PeerId, std::string>> remote_peers;
         
         for (auto& kv : _shard_confs) {
             braft::Configuration conf;
@@ -269,50 +285,41 @@ public:
                 conf.list_peers(&shard_peers);
                 
                 if (kv.first == FLAGS_group) {
-                     local_peers.insert(local_peers.end(), shard_peers.begin(), shard_peers.end());
+                     for (auto& p : shard_peers) local_peers.push_back({p, kv.first});
                 } else {
-                     remote_peers.insert(remote_peers.end(), shard_peers.begin(), shard_peers.end());
+                     for (auto& p : shard_peers) remote_peers.push_back({p, kv.first});
                 }
             }
         }
         
-        std::vector<braft::PeerId> final_peers;
+        std::vector<std::pair<braft::PeerId, std::string>> final_peers;
+        int rot_offset = 0;
         if (!remote_peers.empty()) {
-            // Sort to ensure deterministic order
             std::sort(remote_peers.begin(), remote_peers.end());
             
-            // Round-robin rotation based on Shard ID
-            // "Round-robin evenly send to all nodes outside this shard"
-            int rot_offset = 0;
             if (FLAGS_group.find("Shard") == 0) {
                  try {
-                     // Using modulo of size to distribute evenly if many shards
                      int shard_num = std::stoi(FLAGS_group.substr(5));
                      int remote_count = (int)remote_peers.size();
-                     if (remote_count > 0) {
-                         // A simple hash-like offset to spread out
-                         rot_offset = shard_num % remote_count;
-                     }
+                     if (remote_count > 0) rot_offset = shard_num % remote_count;
                  } catch (...) {}
             }
             
             if (rot_offset > 0 && rot_offset < (int)remote_peers.size()) {
                 std::rotate(remote_peers.begin(), remote_peers.begin() + rot_offset, remote_peers.end());
             }
-            
             final_peers.insert(final_peers.end(), remote_peers.begin(), remote_peers.end());
         }
         
-        // Append local peers at the end as fallback
         if (!local_peers.empty()) {
              std::sort(local_peers.begin(), local_peers.end());
              final_peers.insert(final_peers.end(), local_peers.begin(), local_peers.end());
         }
 
-        // if (FLAGS_enable_ec && !final_peers.empty()) {
-        //     _node->block_producer()->set_ec_peers(final_peers);
-        //     LOG(INFO) << "Set " << final_peers.size() << " peers for EC (Remote: " << remote_peers.size() << ", Local: " << local_peers.size() << "). Offset: " << 0;
-        // }
+        if (FLAGS_enable_ec && !final_peers.empty()) {
+            _node->block_producer()->set_ec_peers(final_peers);
+            LOG(INFO) << "Set " << final_peers.size() << " peers for EC (Remote: " << remote_peers.size() << ", Local: " << local_peers.size() << "). Offset: " << rot_offset;
+        }
 
         _node->block_producer()->start();
     }
@@ -377,7 +384,27 @@ public:
 
     void on_leader_stop(const butil::Status& status) {
         _leader_term.store(-1, std::memory_order_release);
-        // LOG(INFO) << "Leader stop";
+        
+        // Clean up pending RPCs to prevent client hangs and memory leaks
+        std::map<std::string, std::pair<transaction::SubmitTxResponse*, google::protobuf::Closure*>> tmp;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            tmp.swap(_pending_client_rpcs);
+            // clear wait maps to avoid leak over time
+            _mempool_latency_map.clear();
+            _consensus1_start_map.clear();
+            _consensus2_start_map.clear();
+            _prepare_start_map.clear();
+            _prepare_recv_map.clear();
+            _prepare_apply_map.clear();
+            _commit_recv_map.clear();
+        }
+        for (auto& pair : tmp) {
+            pair.second.first->set_success(false);
+            pair.second.first->set_message("Leader stepped down");
+            pair.second.second->Run();
+        }
+        // LOG(INFO) << "Leader stop, cleared pending RPCs";
     }
 
     void on_shutdown() {
@@ -402,11 +429,19 @@ public:
 
     // 2PC Request Pools
     void add_prepare_request(const PrepareRequest& req) {
+        if (is_leader()) {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _prepare_recv_map[req.tx_id()] = butil::gettimeofday_us();
+        }
         std::string data;
         req.SerializeToString(&data);
         _node->block_producer()->add_prepare(data);
     }
     void add_commit_request(const CommitRequest& req) {
+        if (is_leader()) {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _commit_recv_map[req.tx_id()] = butil::gettimeofday_us();
+        }
         std::string data;
         req.SerializeToString(&data);
         _node->block_producer()->add_commit(data);
@@ -432,6 +467,9 @@ private:
         // 1. Process Prepares (Participant)
         for (const auto& req : block.prepares()) {
             _pending_2pc_txs[req.tx_id()] = req.tx();
+            if (is_leader()) {
+                _prepare_apply_map[req.tx_id()] = butil::gettimeofday_us();
+            }
         }
 
         // 2. Process Commits (Participant应用 & Coordinator自我清理)
@@ -446,10 +484,39 @@ private:
                     
                     // [关键修复: 只在Leader上测算打印避免时延阶梯分层现象]
                     if (is_leader() && tx.has_start_timestamp_us()) {
-                        int64_t latency_us = butil::gettimeofday_us() - tx.start_timestamp_us();
-                        LOG(INFO) << "E2E-Latency cross-commit tx=" << req.tx_id()
-                                  << " shard=" << FLAGS_group
-                                  << " Latency=" << latency_us << "us";
+                        int64_t now = butil::gettimeofday_us();
+                        int64_t latency_us = now - tx.start_timestamp_us();
+                        std::string tid = req.tx_id();
+                        int64_t tx_start = tx.start_timestamp_us();
+                        int64_t prep_recv = _prepare_recv_map.count(tid) ? _prepare_recv_map[tid] : tx_start;
+                        int64_t prep_start = _prepare_start_map.count(tid) ? _prepare_start_map[tid] : prep_recv;
+                        int64_t prep_apply = _prepare_apply_map.count(tid) ? _prepare_apply_map[tid] : prep_start;
+                        int64_t com_recv = _commit_recv_map.count(tid) ? _commit_recv_map[tid] : prep_apply;
+                        int64_t com_start = _consensus2_start_map.count(tid) ? _consensus2_start_map[tid] : com_recv;
+
+                        int64_t phase1_coord_rpc = prep_recv > tx_start ? prep_recv - tx_start : 0;
+                        int64_t phase2_prep_mem = prep_start > prep_recv ? prep_start - prep_recv : 0;
+                        int64_t phase3_prep_cons = prep_apply > prep_start ? prep_apply - prep_start : 0;
+                        int64_t phase4_commit_rpc = com_recv > prep_apply ? com_recv - prep_apply : 0;
+                        int64_t phase5_com_mem = com_start > com_recv ? com_start - com_recv : 0;
+                        int64_t phase6_com_cons = now > com_start ? now - com_start : 0;
+
+                        LOG(INFO) << "E2E-Latency cross-commit tx=" << req.tx_id() << " shard=" << FLAGS_group 
+                                  << " Latency=" << latency_us << "us"
+                                  << " Coord_RPC=" << phase1_coord_rpc << "us"
+                                  << " Prep_Mem=" << phase2_prep_mem << "us"
+                                  << " Prep_Cons=" << phase3_prep_cons << "us"
+                                  << " Commit_RPC=" << phase4_commit_rpc << "us"
+                                  << " Com_Mem=" << phase5_com_mem << "us"
+                                  << " Com_Cons=" << phase6_com_cons << "us";
+
+                        _prepare_recv_map.erase(tid);
+                        _prepare_start_map.erase(tid);
+                        _prepare_apply_map.erase(tid);
+                        _commit_recv_map.erase(tid);
+                        _consensus2_start_map.erase(tid);
+                        _mempool_latency_map.erase(tid);
+                        _consensus1_start_map.erase(tid);
                     }
                     LOG(INFO) << "  [2PC] Commit " << req.tx_id()
                               << ". Credited " << tx.amount() << " to " << tx.receiver()
@@ -457,6 +524,7 @@ private:
                 } else {
                     // [Coordinator] 作为发送方，这个是已完成的自我清理指令，无需操作
                     // LOG(INFO) << "  [2PC] Coordinator self-cleanup tx=" << req.tx_id();
+                    reply_client_rpc(req.tx_id(), true, "Cross-shard tx committed successfully");
                 }
             } else {
                 LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
@@ -487,6 +555,7 @@ private:
                             << " from " << tx.sender() 
                             << ". Required: " << tx.amount() 
                             << ", Available: " << _accounts[tx.sender()].balance;
+                reply_client_rpc(tx.tx_id(), false, "Insufficient balance");
                 continue;
             } // 余额不足
 
@@ -499,10 +568,17 @@ private:
                 
                 // [关键修复: 只在Leader测算]
                 if (is_leader() && tx.has_start_timestamp_us()) {
-                    int64_t latency_us = butil::gettimeofday_us() - tx.start_timestamp_us();
-                    LOG(INFO) << "E2E-Latency intra tx=" << tx.tx_id()
-                              << " shard=" << FLAGS_group
-                              << " Latency=" << latency_us << "us";
+                    int64_t now = butil::gettimeofday_us();
+                    int64_t latency_us = now - tx.start_timestamp_us();
+                    int64_t mempool_us = _mempool_latency_map[tx.tx_id()];
+                    int64_t cons_start = _consensus1_start_map[tx.tx_id()];
+                    int64_t cons1_us = now - cons_start;
+                    
+                    LOG(INFO) << "E2E-Latency intra tx=" << tx.tx_id() << " shard=" << FLAGS_group << " Latency=" << latency_us << "us" << " Mempool_Wait=" << mempool_us << "us" << " Consensus1=" << cons1_us << "us";
+
+                    _mempool_latency_map.erase(tx.tx_id());
+                    _consensus1_start_map.erase(tx.tx_id());
+                    reply_client_rpc(tx.tx_id(), true, "Intra tx processed successfully");
                 }
             } else {
                 // [关键修复] Coordinator 开启2PC前必须把自己存入Pending！否则会导致上面的 not found
@@ -585,7 +661,49 @@ private:
     std::map<std::string, AccountState> _accounts;
     std::map<std::string, Transaction> _pending_2pc_txs;
     std::map<std::string, std::string> _shard_confs;
+    
+    // Timing maps for fine-grained E2E measurement
+    std::map<std::string, int64_t> _mempool_latency_map;
+    std::map<std::string, int64_t> _consensus1_start_map;
+    std::map<std::string, int64_t> _consensus2_start_map;
+    std::map<std::string, int64_t> _prepare_start_map;
+    std::map<std::string, int64_t> _prepare_recv_map;
+    std::map<std::string, int64_t> _prepare_apply_map;
+    std::map<std::string, int64_t> _commit_recv_map;
+
+    
+
+    std::map<std::string, std::pair<transaction::SubmitTxResponse*, google::protobuf::Closure*>> _pending_client_rpcs;
+
+    void register_client_rpc(const std::string& tx_id, transaction::SubmitTxResponse* response, google::protobuf::Closure* done) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _pending_client_rpcs[tx_id] = std::make_pair(response, done);
+    }
+
+    void reply_client_rpc(const std::string& tx_id, bool success, const std::string& message) {
+        google::protobuf::Closure* done = nullptr;
+        transaction::SubmitTxResponse* response = nullptr;
+        {
+            // WARNING: caller might already hold _mutex! 
+            // In our code, process_block calls this. Let's just blindly use the map without a lock 
+            // IF we assume this is only called from within _mutex locked regions.
+            // Actually, to be safe: process_block grabs unique_lock at the VERY top.
+            // So we MUST NOT grab it here.
+            auto it = _pending_client_rpcs.find(tx_id);
+            if (it != _pending_client_rpcs.end()) {
+                response = it->second.first;
+                done = it->second.second;
+                _pending_client_rpcs.erase(it);
+            }
+        }
+        if (done) {
+            response->set_success(success);
+            response->set_message(message);
+            done->Run();
+        }
+    }
 };
+
 
 // --- RPC Service Impl ---
 
@@ -593,16 +711,19 @@ class BlockchainServiceImpl : public BlockchainService {
 public:
     explicit BlockchainServiceImpl(BlockchainStateMachine* fsm) : _fsm(fsm) {}
 
+
+
     void SubmitTx(google::protobuf::RpcController* controller,
                 const SubmitTxRequest* request,
                 SubmitTxResponse* response,
                 google::protobuf::Closure* done) {
-        brpc::ClosureGuard done_guard(done);
+        
         // LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
         if (!_fsm->is_leader()) {
             response->set_success(false);
             response->set_message("Not leader");
             g_server_latency << 1;
+            if (done) done->Run();
             return;
         }
 
@@ -610,11 +731,15 @@ public:
         int64_t recv_us = butil::gettimeofday_us();
         Transaction tx = request->tx();
         tx.set_start_timestamp_us(recv_us);
+        // register the RPC
+        _fsm->register_client_rpc(tx.tx_id(), response, done);
+        
         // keep original behavior: add to mempool and count qps
         _fsm->add_to_mempool(tx);
-        response->set_success(true);
         g_server_latency << 1;
     }
+
+
 
     void Prepare(google::protobuf::RpcController* controller,
                  const PrepareRequest* request,
@@ -765,6 +890,9 @@ int main(int argc, char* argv[]) {
     node_options.ec_k = FLAGS_EC_K;
     node_options.ec_m = FLAGS_EC_M;
     node_options.block_interval = FLAGS_block_interval;
+    node_options.max_items_per_block = FLAGS_max_items_per_block;
+    node_options.enable_ec = FLAGS_enable_ec;
+    node_options.all_conf = FLAGS_all_conf;
 
     if (node.init(node_options) != 0) {
         // LOG(ERROR) << "Fail to init raft node";
