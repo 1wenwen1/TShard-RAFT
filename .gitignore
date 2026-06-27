@@ -1,0 +1,65 @@
+# Build
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.o
+*.obj
+*.a
+
+# Binaries (built, not committed)
+transaction_server
+transaction_client
+transaction_server_gearbox
+transaction_server_ahl
+braft_cli
+
+# Runtime
+runtime/
+data/
+output/
+*.log
+*.pid
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+braft_venv/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Secrets — NEVER commit
+*.pem
+*.key
+cluster_secrets.env
+*.env.local
+config.json
+scripts/deployment/config.json
+scripts/deployment/TShard.pem
+scripts/deployment/priv_ip.txt
+scripts/deployment/instances.txt
+
+# Results (generated locally)
+runtime_stats/*.png
+runtime_stats/*.csv
+experiment_results.csv
+
+# Archive
+*.tar.gz
+*.zip
+*.qcow2
+*.iso
+
+# Generated protobuf (regenerated from .proto)
+*_pb2.py

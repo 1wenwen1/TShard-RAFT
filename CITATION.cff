@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use TShard-RAFT in your research, please cite the paper."
+title: "TEEShard: Breaking the Safety–Scalability Tradeoff of BFT Sharding"
+authors:
+  - given-names: LiXiang
+    name-particle: ""
+    name-suffix: ""
+type: software
+repository-code: "https://github.com/X1angL1/TShard-RAFT"
+license: Apache-2.0
