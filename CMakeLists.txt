@@ -27,8 +27,18 @@ set(Protobuf_PROTOC_EXECUTABLE "${VCPKG_PREFIX}/tools/protobuf/protoc")
 find_package(Protobuf REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
-find_package(gflags REQUIRED)
-find_package(glog REQUIRED)
+find_path(gflags_INCLUDE_DIR NAMES gflags/gflags.h)
+find_library(gflags_LIBRARY NAMES gflags)
+if(NOT gflags_INCLUDE_DIR OR NOT gflags_LIBRARY)
+    message(FATAL_ERROR "gflags not found. Install: sudo apt-get install libgflags-dev")
+endif()
+message(STATUS "gflags: ${gflags_LIBRARY}")
+find_path(glog_INCLUDE_DIR NAMES glog/logging.h)
+find_library(glog_LIBRARY NAMES glog libglog)
+if(NOT glog_INCLUDE_DIR OR NOT glog_LIBRARY)
+    message(FATAL_ERROR "glog not found. Install: sudo apt-get install libgoogle-glog-dev")
+endif()
+message(STATUS "glog: ${glog_LIBRARY}")
 
 # LevelDB
 find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h)
@@ -87,6 +97,8 @@ include_directories(
     ${CMAKE_CURRENT_BINARY_DIR}/braft
     ${BRPC_INCLUDE_PATH}
     ${LEVELDB_INCLUDE_PATH}
+    ${gflags_INCLUDE_DIR}
+    ${glog_INCLUDE_DIR}
 )
 if(ERASURECODE_LIB)
     include_directories(${ERASURECODE_INCLUDE_PATH})
@@ -118,8 +130,8 @@ set(SOURCES ${BRAFT_SOURCES} ${PROTO_SRCS})
 
 set(LINK_LIBS
     ${BRPC_LIBRARY}
-    gflags
-    glog::glog
+    ${gflags_LIBRARY}
+    ${glog_LIBRARY}
     protobuf::libprotobuf
     ${LEVELDB_LIB}
     ${CMAKE_THREAD_LIBS_INIT}
