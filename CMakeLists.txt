@@ -4,17 +4,13 @@ project(TShard-RAFT C CXX)
 # ==============================================================================
 # TShard-RAFT: TEE-based BFT Sharding Protocol with Modified braft Consensus Core
 #
-# Build Requirements (Ubuntu 22.04):
+# Build Requirements (Ubuntu 22.04 / 24.04):
 #   sudo apt-get install -y build-essential cmake libssl-dev libprotobuf-dev \
 #     protobuf-compiler libgflags-dev libgoogle-glog-dev libleveldb-dev
 #
 #   # Install brpc from source (brpc is not typically in apt):
 #   git clone https://github.com/apache/brpc.git && cd brpc
 #   cmake -B build && cmake --build build -j && sudo cmake --install build
-#
-#   # liberasurecode (optional, for Erasure Coding experiments):
-#   git clone https://github.com/openstack/liberasurecode.git && cd liberasurecode
-#   ./autogen.sh && ./configure && make -j && sudo make install
 # ==============================================================================
 
 set(CMAKE_CXX_STANDARD 17)
@@ -22,51 +18,27 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
-# ---- Dependencies ------------------------------------------------------------
+# ---- Dependencies ----------------------------------------------------------------
 find_package(Protobuf REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 
-# gflags — try CMake config first, then fall back to pkg-config / manual search
-find_package(gflags QUIET)
-if(NOT gflags_FOUND)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(GFLAGS_PC QUIET gflags)
-    endif()
-    find_path(gflags_INCLUDE_DIR NAMES gflags/gflags.h PATHS ${GFLAGS_PC_INCLUDE_DIRS})
-    find_library(gflags_LIBRARY NAMES gflags PATHS ${GFLAGS_PC_LIBRARY_DIRS})
-    if(gflags_INCLUDE_DIR AND gflags_LIBRARY)
-        message(STATUS "gflags found via pkg-config/manual: ${gflags_LIBRARY}")
-        set(gflags_FOUND TRUE)
-        add_library(gflags UNKNOWN IMPORTED)
-        set_target_properties(gflags PROPERTIES
-            IMPORTED_LOCATION "${gflags_LIBRARY}"
-            INTERFACE_INCLUDE_DIRECTORIES "${gflags_INCLUDE_DIR}")
-    else()
-        message(FATAL_ERROR "gflags not found. Install: sudo apt-get install libgflags-dev")
-    endif()
+# gflags -- Ubuntu 24.04 ships libgflags2.2 without CMake config, use manual search
+find_path(gflags_INCLUDE_DIR NAMES gflags/gflags.h)
+find_library(gflags_LIBRARY NAMES gflags)
+if(NOT gflags_INCLUDE_DIR OR NOT gflags_LIBRARY)
+    message(FATAL_ERROR "gflags not found. Install: sudo apt-get install libgflags-dev")
+else()
+    message(STATUS "gflags found: ${gflags_LIBRARY}")
 endif()
 
-# glog — same strategy (try config, then manual)
-find_package(glog QUIET)
-if(NOT glog_FOUND)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(GLOG_PC QUIET libglog)
-    endif()
-    find_path(glog_INCLUDE_DIR NAMES glog/logging.h PATHS ${GLOG_PC_INCLUDE_DIRS})
-    find_library(glog_LIBRARY NAMES glog libglog PATHS ${GLOG_PC_LIBRARY_DIRS})
-    if(glog_INCLUDE_DIR AND glog_LIBRARY)
-        message(STATUS "glog found via pkg-config/manual: ${glog_LIBRARY}")
-        set(glog_FOUND TRUE)
-        add_library(glog::glog UNKNOWN IMPORTED)
-        set_target_properties(glog::glog PROPERTIES
-            IMPORTED_LOCATION "${glog_LIBRARY}"
-            INTERFACE_INCLUDE_DIRECTORIES "${glog_INCLUDE_DIR}")
-    else()
-        message(FATAL_ERROR "glog not found. Install: sudo apt-get install libgoogle-glog-dev")
-    endif()
+# glog -- use manual search for portability across Ubuntu versions
+find_path(glog_INCLUDE_DIR NAMES glog/logging.h)
+find_library(glog_LIBRARY NAMES glog libglog)
+if(NOT glog_INCLUDE_DIR OR NOT glog_LIBRARY)
+    message(FATAL_ERROR "glog not found. Install: sudo apt-get install libgoogle-glog-dev")
+else()
+    message(STATUS "glog found: ${glog_LIBRARY}")
 endif()
 
 # LevelDB
@@ -87,13 +59,13 @@ endif()
 find_path(ERASURECODE_INCLUDE_PATH NAMES erasurecode/erasurecode.h)
 find_library(ERASURECODE_LIB NAMES erasurecode)
 if(ERASURECODE_LIB)
-    message(STATUS "liberasurecode found — EC support enabled")
+    message(STATUS "liberasurecode found -- EC support enabled")
     add_definitions(-DBRAFT_WITH_EC)
 else()
-    message(STATUS "liberasurecode not found — EC support disabled")
+    message(STATUS "liberasurecode not found -- EC support disabled")
 endif()
 
-# ---- Compile Flags -----------------------------------------------------------
+# ---- Compile Flags ---------------------------------------------------------------
 set(COMMON_FLAGS "-O2 -pipe -Wall -W -fPIC -fstrict-aliasing -Wno-invalid-offsetof -Wno-unused-parameter -Wno-reserved-user-defined-literal -fno-omit-frame-pointer")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_FLAGS} -std=c++17")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COMMON_FLAGS}")
@@ -118,7 +90,7 @@ foreach(DEF ${GLOBAL_DEFINES})
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${DEF}")
 endforeach()
 
-# ---- Includes -----------------------------------------------------------------
+# ---- Includes --------------------------------------------------------------------
 include_directories(
     ${PROJECT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/src/braft
@@ -126,12 +98,14 @@ include_directories(
     ${CMAKE_CURRENT_BINARY_DIR}/braft
     ${BRPC_INCLUDE_PATH}
     ${LEVELDB_INCLUDE_PATH}
+    ${gflags_INCLUDE_DIR}
+    ${glog_INCLUDE_DIR}
 )
 if(ERASURECODE_LIB)
     include_directories(${ERASURECODE_INCLUDE_PATH})
 endif()
 
-# ---- Protobuf Generation ------------------------------------------------------
+# ---- Protobuf Generation ----------------------------------------------------------
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/braft")
 
 file(GLOB BRAFT_PROTOS "${PROJECT_SOURCE_DIR}/src/braft/*.proto")
@@ -151,7 +125,7 @@ foreach(PROTO ${BRAFT_PROTOS})
     )
 endforeach()
 
-# ---- braft Library ------------------------------------------------------------
+# ---- braft Library ----------------------------------------------------------------
 file(GLOB BRAFT_SOURCES "${PROJECT_SOURCE_DIR}/src/braft/*.cpp")
 set(SOURCES ${BRAFT_SOURCES} ${PROTO_SRCS})
 
@@ -177,12 +151,12 @@ endif()
 add_library(braft-static STATIC ${SOURCES})
 set_target_properties(braft-static PROPERTIES OUTPUT_NAME braft CLEAN_DIRECT_OUTPUT 1)
 
-# ---- Subdirectories ----------------------------------------------------------
+# ---- Subdirectories --------------------------------------------------------------
 add_subdirectory(test)
 add_subdirectory(tools)
 add_subdirectory(benchmark)
 
-# ---- Install ------------------------------------------------------------------
+# ---- Install ----------------------------------------------------------------------
 install(TARGETS braft-static
         ARCHIVE DESTINATION lib)
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/src/braft/
