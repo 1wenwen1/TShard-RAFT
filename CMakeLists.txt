@@ -82,11 +82,11 @@ message(STATUS "leveldb: ${LEVELDB_LIB}")
 
 # brpc
 find_path(BRPC_INCLUDE_PATH NAMES brpc/server.h)
-find_library(BRPC_LIB NAMES brpc)
-if(NOT BRPC_LIB)
+find_library(BRPC_LIBRARY NAMES brpc)
+if(NOT BRPC_LIBRARY)
     message(FATAL_ERROR "brpc not found. Install from: https://github.com/apache/brpc")
 endif()
-message(STATUS "brpc: ${BRPC_LIB}")
+message(STATUS "brpc: ${BRPC_LIBRARY}")
 
 # liberasurecode (optional)
 find_path(ERASURECODE_INCLUDE_PATH NAMES erasurecode/erasurecode.h)
@@ -163,7 +163,7 @@ file(GLOB BRAFT_SOURCES "${PROJECT_SOURCE_DIR}/src/braft/*.cpp")
 set(SOURCES ${BRAFT_SOURCES} ${PROTO_SRCS})
 
 set(LINK_LIBS
-    ${BRPC_LIB}
+    ${BRPC_LIBRARY}
     ${gflags_LIBRARY}
     ${glog_LIBRARY}
     protobuf::libprotobuf
