@@ -4,13 +4,13 @@ project(TShard-RAFT C CXX)
 # ==============================================================================
 # TShard-RAFT: TEE-based BFT Sharding Protocol with Modified braft Consensus Core
 #
-# Build Requirements (Ubuntu 22.04 / 24.04):
-#   sudo apt-get install -y build-essential cmake libssl-dev libprotobuf-dev \
-#     protobuf-compiler libgflags-dev libgoogle-glog-dev libleveldb-dev
+# Build:
+#   cmake -B build -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build -j$(nproc)
 #
-#   # Install brpc from source (brpc is not typically in apt):
-#   git clone https://github.com/apache/brpc.git && cd brpc
-#   cmake -B build && cmake --build build -j && sudo cmake --install build
+# Dependencies (auto-detected in order):
+#   1. vcpkg   — /root/vcpkg/installed/x64-linux  (original tdx1 environment)
+#   2. system  — apt-get / brew / standard paths
 # ==============================================================================
 
 set(CMAKE_CXX_STANDARD 17)
@@ -18,28 +18,59 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
+# ---- Auto-detect dependency root (vcpkg or system) -----------------------------
+option(VCPKG_ROOT_DIR "vcpkg install root (e.g. /root/vcpkg/installed/x64-linux)" "")
+if(VCPKG_ROOT_DIR)
+    message(STATUS "Using VCPKG_ROOT_DIR=${VCPKG_ROOT_DIR}")
+    list(APPEND CMAKE_PREFIX_PATH "${VCPKG_ROOT_DIR}")
+    set(VCPKG_INC "${VCPKG_ROOT_DIR}/include")
+    set(VCPKG_LIB "${VCPKG_ROOT_DIR}/lib")
+    set(VCPKG_TOOLS "${VCPKG_ROOT_DIR}/tools/protobuf")
+    include_directories("${VCPKG_INC}")
+    link_directories("${VCPKG_LIB}")
+else()
+    # Try common locations
+    foreach(guess /root/vcpkg/installed/x64-linux ${HOME}/vcpkg/installed/x64-linux)
+        if(EXISTS "${guess}/lib" AND EXISTS "${guess}/include")
+            message(STATUS "Auto-detected vcpkg: ${guess}")
+            set(VCPKG_ROOT_DIR "${guess}")
+            list(APPEND CMAKE_PREFIX_PATH "${VCPKG_ROOT_DIR}")
+            set(VCPKG_INC "${VCPKG_ROOT_DIR}/include")
+            set(VCPKG_LIB "${VCPKG_ROOT_DIR}/lib")
+            set(VCPKG_TOOLS "${VCPKG_ROOT_DIR}/tools/protobuf")
+            include_directories("${VCPKG_INC}")
+            link_directories("${VCPKG_LIB}")
+            break()
+        endif()
+    endforeach()
+endif()
+
 # ---- Dependencies ----------------------------------------------------------------
 find_package(Protobuf REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 
-# gflags -- Ubuntu 24.04 ships libgflags2.2 without CMake config, use manual search
+# Override protoc to vcpkg version if vcpkg is in use
+if(VCPKG_ROOT_DIR AND EXISTS "${VCPKG_TOOLS}/protoc")
+    set(Protobuf_PROTOC_EXECUTABLE "${VCPKG_TOOLS}/protoc")
+    message(STATUS "Using vcpkg protoc: ${Protobuf_PROTOC_EXECUTABLE}")
+endif()
+
+# gflags
 find_path(gflags_INCLUDE_DIR NAMES gflags/gflags.h)
 find_library(gflags_LIBRARY NAMES gflags)
 if(NOT gflags_INCLUDE_DIR OR NOT gflags_LIBRARY)
     message(FATAL_ERROR "gflags not found. Install: sudo apt-get install libgflags-dev")
-else()
-    message(STATUS "gflags found: ${gflags_LIBRARY}")
 endif()
+message(STATUS "gflags: ${gflags_LIBRARY}")
 
-# glog -- use manual search for portability across Ubuntu versions
+# glog
 find_path(glog_INCLUDE_DIR NAMES glog/logging.h)
 find_library(glog_LIBRARY NAMES glog libglog)
 if(NOT glog_INCLUDE_DIR OR NOT glog_LIBRARY)
     message(FATAL_ERROR "glog not found. Install: sudo apt-get install libgoogle-glog-dev")
-else()
-    message(STATUS "glog found: ${glog_LIBRARY}")
 endif()
+message(STATUS "glog: ${glog_LIBRARY}")
 
 # LevelDB
 find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h)
@@ -47,6 +78,7 @@ find_library(LEVELDB_LIB NAMES leveldb)
 if(NOT LEVELDB_LIB)
     message(FATAL_ERROR "leveldb not found. Install: sudo apt-get install libleveldb-dev")
 endif()
+message(STATUS "leveldb: ${LEVELDB_LIB}")
 
 # brpc
 find_path(BRPC_INCLUDE_PATH NAMES brpc/server.h)
@@ -54,12 +86,13 @@ find_library(BRPC_LIB NAMES brpc)
 if(NOT BRPC_LIB)
     message(FATAL_ERROR "brpc not found. Install from: https://github.com/apache/brpc")
 endif()
+message(STATUS "brpc: ${BRPC_LIB}")
 
 # liberasurecode (optional)
 find_path(ERASURECODE_INCLUDE_PATH NAMES erasurecode/erasurecode.h)
 find_library(ERASURECODE_LIB NAMES erasurecode)
 if(ERASURECODE_LIB)
-    message(STATUS "liberasurecode found -- EC support enabled")
+    message(STATUS "liberasurecode: ${ERASURECODE_LIB} -- EC support enabled")
     add_definitions(-DBRAFT_WITH_EC)
 else()
     message(STATUS "liberasurecode not found -- EC support disabled")

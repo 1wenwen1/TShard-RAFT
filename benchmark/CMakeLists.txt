@@ -37,6 +37,9 @@ foreach(TARGET_NAME transaction_client transaction_server transaction_server_gea
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}
         ${PROJECT_SOURCE_DIR}/src
+        ${gflags_INCLUDE_DIR}
+        ${glog_INCLUDE_DIR}
+        ${LEVELDB_INCLUDE_PATH}
     )
 endforeach()
 
