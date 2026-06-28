@@ -32,7 +32,6 @@ SERVER_BIN="${SERVER_BIN:-transaction_server}"
 SERVER_EXTRA_ARGS="${SERVER_EXTRA_ARGS:-}"
 CLIENT_EXTRA_ARGS="${CLIENT_EXTRA_ARGS:-}"
 WARMUP_S="${WARMUP_S:-0}"
-CLUSTER_RUNNER_MARKER="kronos_controller_readiness_gate_v2"
 
 SSH_OPTS=(
     -o StrictHostKeyChecking=no
@@ -278,9 +277,6 @@ echo "[cluster] conf push done on $(printf '%s\n' "${!_pushed[@]}" | wc -l) host
 
 # ---- start servers ----
 echo "[cluster] Starting server processes (parallel)..."
-KRONOS_EPOCH_START_UNIX_MS="${KRONOS_EPOCH_START_UNIX_MS:-}"
-if [[ "${SERVER_BIN}" == *"kronos"* ]] && [ -z "${KRONOS_EPOCH_START_UNIX_MS}" ]; then
-    KRONOS_EPOCH_START_UNIX_MS=$(( $(date +%s%3N) + ${KRONOS_EPOCH_START_DELAY_MS:-15000} ))
 fi
 declare -A listen_ports_by_host start_cmds
 total_procs=0
@@ -293,8 +289,6 @@ for ((s=1; s<=SHARD_NUM; s++)); do
         scmd="cd '${WORK_DIR}' && mkdir -p runtime/${shard_name}_node${n} && cd runtime/${shard_name}_node${n} && "
         scmd+="shard_conf=\$(cat ../conf/${shard_name}.conf) && all_conf=\$(cat ../conf/all_conf.txt) && "
         scmd+="LD_LIBRARY_PATH='${WORK_DIR}/libs:/usr/local/lib64' nohup ../../${SERVER_BIN} ${SERVER_EXTRA_ARGS} "
-        if [ -n "${KRONOS_EPOCH_START_UNIX_MS}" ]; then
-            scmd+="-kronos_epoch_start_unix_ms=${KRONOS_EPOCH_START_UNIX_MS} "
         fi
         scmd+="-port=${port} -ip='${host}' -group='${shard_name}' "
         scmd+="-conf=\"\${shard_conf}\" -all_conf=\"\${all_conf}\" "
@@ -392,7 +386,6 @@ sleep 3
 _clear_tc_during_logs
 
 # ---- log fetch (parallel) ----
-echo "[logs] Fetching E2E-Latency, BLOCK_COMMITTED and Kronos Round lines from all logical replicas (parallel)..."
 ok=0 fail=0 total_e2e=0
 _tmp_logdir=$(mktemp -d)
 for ((n=0; n<NODE_PER_SHARD; n++)); do
@@ -407,7 +400,6 @@ for ((n=0; n<NODE_PER_SHARD; n++)); do
                 "test -f '${remote_log}' && cat '${remote_log}' || true" \
                 > "${local_raw_log}" 2>/dev/null || true
             ssh -n -i "${KEY_FILE}" "${SSH_OPTS[@]}" "${REMOTE_USER}@${host}" \
-                "test -f '${remote_log}' && (grep -E 'E2E-Latency|BLOCK_COMMITTED|Kronos Round.*stats' '${remote_log}' || true)" \
                 > "${local_log}" 2>/dev/null || true
             echo "OK ${host} Shard${s}_node${n}" > "${_tmp_logdir}/${host}_Shard${s}_node${n}"
         ) &

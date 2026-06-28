@@ -19,10 +19,8 @@ source "${ENV_FILE}"
 CLUSTER_RUNNER="${ROOT_DIR}/cluster_experiement.sh"
 [ -f "${CLUSTER_RUNNER}" ] || { echo "[error] cluster runner not found: ${ROOT_DIR}/cluster_experiement.sh"; exit 1; }
 echo "[auto] cluster runner=${CLUSTER_RUNNER}"
-CLUSTER_RUNNER_MARKER="kronos_controller_readiness_gate_v2"
 if ! grep -q "${CLUSTER_RUNNER_MARKER}" "${CLUSTER_RUNNER}"; then
     echo "[error] cluster runner is stale: ${CLUSTER_RUNNER} missing ${CLUSTER_RUNNER_MARKER}"
-    echo "        Sync controller_dist_core/cluster_experiement.sh before running Kronos experiments."
     exit 1
 fi
 
@@ -118,7 +116,6 @@ RESULT_CSV="${RESULT_CSV:-${RESULT_DIR}/experiment_results.csv}"
 DEBUG_DIR="${DEBUG_DIR:-${RESULT_DIR}/debug}"
 mkdir -p "${RESULT_DIR}" "${DEBUG_DIR}"
 if [ "${RESET_RESULTS:-false}" = "true" ] || [ ! -f "${RESULT_CSV}" ]; then
-    echo "Model,Params,Target_QPS,Shards,Nodes,Payload,Batch,Real_TPS,Server_All_TPS,Client_Avg_TPS,Final_InFlight,Measure_Seconds,Drain_Seconds,P90_Latency_ms,Mempool_Intra_ms,Consensus1_Intra_ms,Coord_RPC_ms,Prep_Mem_ms,Prep_Cons_ms,Commit_RPC_ms,Com_Mem_ms,Com_Cons_ms,PhaseSum_ms,Client_RPC_ms,Ingress_Queue_ms,Batch_Wait_ms,Block_Build_ms,Consensus_Commit_ms,App_Apply_ms,Protocol_Internal_ms,Kronos_PRBC_ms,Kronos_ACS_ms,Kronos_VACS_ms,Kronos_VOTE_ms,Kronos_LD_ms,Kronos_SIGN_ms,Matched_Lines,Measure_Matched_Lines" > "${RESULT_CSV}"
 fi
 
 for s in "${SHARDS[@]}"; do
@@ -160,41 +157,16 @@ for s in "${SHARDS[@]}"; do
                             params_prefix="ec=false;ahl_shard_size_only=true"
                             current_ec="${AHL_ENABLE_EC:-false}"
                             ;;
-                        kronos_cpp|kronos|kronos_adapter)
-                            if [ "${model}" = "kronos_adapter" ]; then
-                                model_name="kronos_adapter"
-                                server_bin="${KRONOS_ADAPTER_SERVER_BIN:-transaction_server_kronos_adapter}"
                                 params_prefix="adapter=quorum"
                             else
-                                model_name="kronos_cpp"
-                                server_bin="${KRONOS_CPP_SERVER_BIN:-transaction_server_kronos_cpp}"
                             fi
-                            current_s="${KRONOS_CPP_SHARD_NUM:-$s}"
-                            current_r="${KRONOS_CPP_REPLICA_NUM:-$r}"
-                            kronos_max_shards="${KRONOS_CPP_MAX_SHARDS:-2}"
-                            if [ "${current_s}" -gt "${kronos_max_shards}" ]; then
-                                echo "[skip] model=${model_name} requested_shards=${current_s} exceeds KRONOS_CPP_MAX_SHARDS=${kronos_max_shards}"
-                                echo "       Current Kronos C++ mapping supports at most ${kronos_max_shards} shard(s) for this experiment; set KRONOS_CPP_SHARD_NUM<=${kronos_max_shards}."
                                 continue
                             fi
-                            kronos_f="${KRONOS_CPP_F:-$(((current_r - 1) / 3))}"
-                            kronos_default_active_rounds=8
                             if [ "${current_r}" -ge 16 ]; then
-                                kronos_default_active_rounds=2
                             fi
-                            kronos_max_active_rounds="${KRONOS_CPP_MAX_ACTIVE_ROUNDS:-${kronos_default_active_rounds}}"
-                            kronos_default_passive_rounds=2
-                            kronos_default_empty_grace_ms=50
                             if [ "${current_r}" -ge 16 ]; then
-                                kronos_default_passive_rounds=32
-                                kronos_default_empty_grace_ms=200
                             fi
-                            kronos_max_passive_rounds="${KRONOS_CPP_MAX_PASSIVE_ROUNDS:-${kronos_default_passive_rounds}}"
-                            kronos_empty_grace_ms="${KRONOS_CPP_EMPTY_PARTICIPATION_GRACE_MS:-${kronos_default_empty_grace_ms}}"
-                            server_extra_args="-kronos_enable_prbc=${KRONOS_CPP_ENABLE_PRBC:-true} -kronos_f=${kronos_f} -kronos_prbc_timeout_ms=${KRONOS_CPP_PRBC_TIMEOUT_MS:-3000} -kronos_network_ready_wait_ms=${KRONOS_CPP_NETWORK_READY_WAIT_MS:-1500} -kronos_ingress_workers=${KRONOS_CPP_INGRESS_WORKERS:-1} -kronos_max_active_rounds=${kronos_max_active_rounds} -kronos_max_passive_rounds=${kronos_max_passive_rounds} -kronos_epoch_interval_ms=${KRONOS_CPP_EPOCH_INTERVAL_MS:-100} -kronos_min_batch_wait_ms=${KRONOS_CPP_MIN_BATCH_WAIT_MS:-100} -kronos_empty_round_interval_ms=${KRONOS_CPP_EMPTY_ROUND_INTERVAL_MS:-100} -kronos_empty_participation_grace_ms=${kronos_empty_grace_ms}"
                             client_extra_args="-direct_peer_mode=true"
-                            params_prefix="${params_prefix:+${params_prefix};}prbc=${KRONOS_CPP_ENABLE_PRBC:-true};f=${kronos_f};prbc_timeout_ms=${KRONOS_CPP_PRBC_TIMEOUT_MS:-3000};ingress_workers=${KRONOS_CPP_INGRESS_WORKERS:-1};max_active_rounds=${kronos_max_active_rounds};max_passive_rounds=${kronos_max_passive_rounds};epoch_interval_ms=${KRONOS_CPP_EPOCH_INTERVAL_MS:-100};min_batch_wait_ms=${KRONOS_CPP_MIN_BATCH_WAIT_MS:-100};empty_round_interval_ms=${KRONOS_CPP_EMPTY_ROUND_INTERVAL_MS:-100};empty_grace_ms=${kronos_empty_grace_ms}"
-                            current_ec="${KRONOS_CPP_ENABLE_EC:-false}"
                             current_force_distributed_leader="false"
                             ;;
                         *)
@@ -219,17 +191,11 @@ for s in "${SHARDS[@]}"; do
                                     current_s="$(choose_divisible_shards "${total_nodes}" "${AHL_TOTAL_NODE_SHARDS:-${AHL_SHARD_NUM:-2}}")"
                                 fi
                                 ;;
-                            kronos_cpp|kronos_adapter)
                                 if [ "${CALCULATE_NODE_SHARDS:-false}" != "true" ]; then
-                                    current_s="${KRONOS_CPP_SHARD_NUM:-1}"
                                 fi
-                                kronos_max_shards="${KRONOS_CPP_MAX_SHARDS:-2}"
-                                if [ "${CALCULATE_NODE_SHARDS:-false}" != "true" ] && [ "${current_s}" -gt "${kronos_max_shards}" ]; then
-                                    echo "[skip] model=${model_name} requested_shards=${current_s}, exceeding KRONOS_CPP_MAX_SHARDS=${kronos_max_shards}"
                                     continue
                                 fi
                                 if [ $((total_nodes % current_s)) -ne 0 ]; then
-                                    echo "[skip] model=${model_name} total_nodes=${total_nodes} is not divisible by Kronos shards=${current_s}"
                                     continue
                                 fi
                                 current_r=$((total_nodes / current_s))
@@ -244,31 +210,13 @@ for s in "${SHARDS[@]}"; do
                         total_nodes=$((current_s * current_r))
                     fi
 
-                    if [ "${model_name}" = "kronos_cpp" ] || [ "${model_name}" = "kronos_adapter" ]; then
-                        if [ "${KRONOS_CPP_AUTO_F:-false}" = "true" ]; then
-                            kronos_f="$(((current_r - 1) / 3))"
                         else
-                            kronos_f="${KRONOS_CPP_F:-$(((current_r - 1) / 3))}"
                         fi
-                        kronos_default_active_rounds=8
                         if [ "${current_r}" -ge 16 ]; then
-                            kronos_default_active_rounds=2
                         fi
-                        kronos_max_active_rounds="${KRONOS_CPP_MAX_ACTIVE_ROUNDS:-${kronos_default_active_rounds}}"
-                        kronos_default_passive_rounds=2
-                        kronos_default_empty_grace_ms=50
                         if [ "${current_r}" -ge 16 ]; then
-                            kronos_default_passive_rounds=32
-                            kronos_default_empty_grace_ms=200
                         fi
-                        kronos_max_passive_rounds="${KRONOS_CPP_MAX_PASSIVE_ROUNDS:-${kronos_default_passive_rounds}}"
-                        kronos_empty_grace_ms="${KRONOS_CPP_EMPTY_PARTICIPATION_GRACE_MS:-${kronos_default_empty_grace_ms}}"
-                        server_extra_args="-kronos_enable_prbc=${KRONOS_CPP_ENABLE_PRBC:-true} -kronos_f=${kronos_f} -kronos_prbc_timeout_ms=${KRONOS_CPP_PRBC_TIMEOUT_MS:-3000} -kronos_network_ready_wait_ms=${KRONOS_CPP_NETWORK_READY_WAIT_MS:-1500} -kronos_ingress_workers=${KRONOS_CPP_INGRESS_WORKERS:-1} -kronos_max_active_rounds=${kronos_max_active_rounds} -kronos_max_passive_rounds=${kronos_max_passive_rounds} -kronos_epoch_interval_ms=${KRONOS_CPP_EPOCH_INTERVAL_MS:-100} -kronos_min_batch_wait_ms=${KRONOS_CPP_MIN_BATCH_WAIT_MS:-100} -kronos_empty_round_interval_ms=${KRONOS_CPP_EMPTY_ROUND_INTERVAL_MS:-100} -kronos_empty_participation_grace_ms=${kronos_empty_grace_ms}"
-                        if [ "${model_name}" = "kronos_adapter" ]; then
-                            server_bin="${KRONOS_ADAPTER_SERVER_BIN:-transaction_server_kronos_adapter}"
-                            params_prefix="adapter=quorum;prbc=${KRONOS_CPP_ENABLE_PRBC:-true};f=${kronos_f};prbc_timeout_ms=${KRONOS_CPP_PRBC_TIMEOUT_MS:-3000};ingress_workers=${KRONOS_CPP_INGRESS_WORKERS:-1};max_active_rounds=${kronos_max_active_rounds};max_passive_rounds=${kronos_max_passive_rounds};epoch_interval_ms=${KRONOS_CPP_EPOCH_INTERVAL_MS:-100};min_batch_wait_ms=${KRONOS_CPP_MIN_BATCH_WAIT_MS:-100};empty_round_interval_ms=${KRONOS_CPP_EMPTY_ROUND_INTERVAL_MS:-100};empty_grace_ms=${kronos_empty_grace_ms}"
                         else
-                            params_prefix="prbc=${KRONOS_CPP_ENABLE_PRBC:-true};f=${kronos_f};prbc_timeout_ms=${KRONOS_CPP_PRBC_TIMEOUT_MS:-3000};ingress_workers=${KRONOS_CPP_INGRESS_WORKERS:-1};max_active_rounds=${kronos_max_active_rounds};max_passive_rounds=${kronos_max_passive_rounds};epoch_interval_ms=${KRONOS_CPP_EPOCH_INTERVAL_MS:-100};min_batch_wait_ms=${KRONOS_CPP_MIN_BATCH_WAIT_MS:-100};empty_round_interval_ms=${KRONOS_CPP_EMPTY_ROUND_INTERVAL_MS:-100};empty_grace_ms=${kronos_empty_grace_ms}"
                         fi
                     fi
 

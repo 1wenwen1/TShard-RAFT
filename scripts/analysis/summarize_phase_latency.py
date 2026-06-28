@@ -17,9 +17,6 @@ PHASES = [
     "Consensus_Commit",
     "App_Apply",
     "Protocol_Internal",
-    "Kronos_PRBC",
-    "Kronos_ACS",
-    "Kronos_VACS",
 ]
 
 

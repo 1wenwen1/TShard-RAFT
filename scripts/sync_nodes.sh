@@ -65,11 +65,8 @@ default_binaries() {
     if [ -n "${RUN_MODELS:-}" ]; then
         models_include "ahl" && optional+=("transaction_server_ahl")
         models_include "gearbox" && optional+=("transaction_server_gearbox")
-        if models_include "kronos" || models_include "kronos_cpp"; then
-            optional+=("transaction_server_kronos_cpp")
         fi
     else
-        optional=("transaction_server_ahl" "transaction_server_gearbox" "transaction_server_kronos_cpp")
     fi
 
     for bin in "${optional[@]}"; do
@@ -105,13 +102,8 @@ for bin in "${bin_names[@]}"; do
         echo "[error] required executable missing or not executable: ${path}" >&2
         exit 1
     fi
-    if [ "${bin}" = "transaction_server_kronos_cpp" ] && [ "${SKIP_KRONOS_FLAG_CHECK:-false}" != "true" ]; then
-        if ! grep -a -q "kronos_epoch_start_unix_ms" "${path}"; then
-            echo "[error] ${path} is stale: missing kronos_epoch_start_unix_ms" >&2
             exit 1
         fi
-        if ! grep -a -q "kronos_allow_pipelined_epochs" "${path}"; then
-            echo "[error] ${path} is stale: missing kronos_allow_pipelined_epochs" >&2
             exit 1
         fi
     fi

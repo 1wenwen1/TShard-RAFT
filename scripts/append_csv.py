@@ -42,12 +42,6 @@ HEADER = [
     "Consensus_Commit_ms",
     "App_Apply_ms",
     "Protocol_Internal_ms",
-    "Kronos_PRBC_ms",
-    "Kronos_ACS_ms",
-    "Kronos_VACS_ms",
-    "Kronos_VOTE_ms",
-    "Kronos_LD_ms",
-    "Kronos_SIGN_ms",
     "Matched_Lines",
     "Measure_Matched_Lines",
 ]
@@ -69,8 +63,6 @@ BLOCK_COMMITTED_RE = re.compile(
     r"BLOCK_COMMITTED shard=(\S+) height=(\d+) txs=(\d+) prepares=(\d+) "
     r"commits=(\d+) aborts=(\d+) total_items=(\d+)"
 )
-# KRONOS_ROUND_RE and KRONOS_ADAPTER_ROUND_RE removed: Kronos C++ and
-# KronosAdapter now emit BLOCK_COMMITTED lines, so the unified
 # BLOCK_COMMITTED_RE path handles all models.
 DETAIL_US_FIELDS = {
     "PhaseSum_ms": "PhaseSum",
@@ -81,12 +73,6 @@ DETAIL_US_FIELDS = {
     "Consensus_Commit_ms": "Consensus_Commit",
     "App_Apply_ms": "App_Apply",
     "Protocol_Internal_ms": "Protocol_Internal",
-    "Kronos_PRBC_ms": "Kronos_PRBC",
-    "Kronos_ACS_ms": "Kronos_ACS",
-    "Kronos_VACS_ms": "Kronos_VACS",
-    "Kronos_VOTE_ms": "Kronos_VOTE",
-    "Kronos_LD_ms": "Kronos_LD",
-    "Kronos_SIGN_ms": "Kronos_SIGN",
 }
 
 
@@ -306,7 +292,6 @@ def collect_metrics(shards: int, duration_s: int, warmup_s: int, client_log: Pat
     # ── End Block-based TPS ────────────────────────────────────────────
 
     # Pick appropriate Block_TPS.
-    # Now unified: all models (Raft, Kronos C++, KronosAdapter) emit
     # BLOCK_COMMITTED per committed round, so block_tps works for everyone.
     final_block_tps = block_tps
 
@@ -453,12 +438,6 @@ def main():
         f"{metrics['Consensus_Commit_ms']:.2f}",
         f"{metrics['App_Apply_ms']:.2f}",
         f"{metrics['Protocol_Internal_ms']:.2f}",
-        f"{metrics['Kronos_PRBC_ms']:.2f}",
-        f"{metrics['Kronos_ACS_ms']:.2f}",
-        f"{metrics['Kronos_VACS_ms']:.2f}",
-        f"{metrics['Kronos_VOTE_ms']:.2f}",
-        f"{metrics['Kronos_LD_ms']:.2f}",
-        f"{metrics['Kronos_SIGN_ms']:.2f}",
         f"{metrics['Matched_Lines']}",
         f"{metrics['Measure_Matched_Lines']}",
     ]

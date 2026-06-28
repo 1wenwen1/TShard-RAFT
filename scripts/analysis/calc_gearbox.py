@@ -128,7 +128,6 @@ def verify_table():
     rows = [
         # name, s, fs, fl, expected_m, expected_liveness_display
         ("Omniledger", 0.25, 1/3, 1/3, 486, "1-2^-30"),
-        ("Kronos",     0.25, 1/3, 1/3, 486, "1-2^-30"),
         ("AHL",        0.30, 0.49, 0.49, 182, "1-2^-30"),
         ("GearBox-1",  0.25, 0.35, 0.32, 403, "0.9999"),
         ("GearBox-2",  0.25, 0.57, 0.21, 72,  "0.3422"),

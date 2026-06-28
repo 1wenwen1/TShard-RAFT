@@ -15,19 +15,10 @@ GEARBOX_SHARDS="${GEARBOX_SHARDS:-2}"
 AHL_SHARDS="${AHL_SHARDS:-2}"
 REPLICAS_PER_SHARD="${REPLICAS_PER_SHARD:-20}"
 TOTAL_LOGICAL_REPLICAS="${TOTAL_LOGICAL_REPLICAS:-$((TEESHARD_SHARDS * REPLICAS_PER_SHARD))}"
-KRONOS_CPP_REPLICAS_PER_SHARD="${KRONOS_CPP_REPLICAS_PER_SHARD:-50}"
-KRONOS_CPP_SHARDS="${KRONOS_CPP_SHARDS:-2}"
-if [ "${KRONOS_CPP_SHARDS}" -ne 2 ]; then
-    echo "[error] current Kronos C++ setting is pinned to 2 shards; got KRONOS_CPP_SHARDS=${KRONOS_CPP_SHARDS}"
-    echo "        Unset KRONOS_CPP_SHARDS or set KRONOS_CPP_SHARDS=2."
     exit 1
 fi
-if [ "${KRONOS_CPP_REPLICAS_PER_SHARD}" -lt 1 ]; then
-    echo "[error] Kronos replicas must be positive: replicas=${KRONOS_CPP_REPLICAS_PER_SHARD}"
     exit 1
 fi
-KRONOS_CPP_TOTAL_NODES=$((KRONOS_CPP_SHARDS * KRONOS_CPP_REPLICAS_PER_SHARD))
-KRONOS_CPP_F="${KRONOS_CPP_F:-$(((KRONOS_CPP_REPLICAS_PER_SHARD - 1) / 3))}"
 GEARBOX_REPLICAS_WAS_SET="${GEARBOX_REPLICAS+x}"
 if [ -z "${GEARBOX_REPLICAS_WAS_SET}" ] && [ $((TOTAL_LOGICAL_REPLICAS % GEARBOX_SHARDS)) -ne 0 ]; then
     echo "[error] total logical replicas ${TOTAL_LOGICAL_REPLICAS} is not divisible by Gearbox shards ${GEARBOX_SHARDS}"
@@ -48,7 +39,6 @@ MAX_ITEMS="${MAX_ITEMS:-400}"
 CROSS_RATIO="${CROSS_RATIO:-0}"
 WARMUP_S="${WARMUP_S:-5}"
 RESET_RESULTS="${RESET_RESULTS:-true}"
-RUN_MODELS="${MODEL_LIST:-kronos_cpp,default,gearbox,ahl}"
 INCLUDE_CONTROLLER_HOST="${INCLUDE_CONTROLLER_HOST:-false}"
 
 dedupe_csv() {
@@ -97,8 +87,6 @@ required_files=(
     "${ROOT_DIR}/transaction_client"
     "${ROOT_DIR}/transaction_server"
 )
-if models_include "kronos_cpp" || models_include "kronos"; then
-    required_files+=("${ROOT_DIR}/transaction_server_kronos_cpp")
 fi
 for required in "${required_files[@]}"; do
     if [ ! -x "${required}" ]; then
@@ -131,8 +119,6 @@ sync_nodes() {
         seen[$ip]=1
         ssh -n -i "${ROOT_DIR}/TShard.pem" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 root@"${ip}" "mkdir -p /root/braft/example/transaction"
         binaries=("${ROOT_DIR}/transaction_server" "${ROOT_DIR}/transaction_client")
-        if models_include "kronos_cpp" || models_include "kronos"; then
-            binaries+=("${ROOT_DIR}/transaction_server_kronos_cpp")
         fi
         rsync -az -e "ssh -i ${ROOT_DIR}/TShard.pem -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
             "${binaries[@]}" root@"${ip}":/root/braft/example/transaction/
@@ -145,7 +131,6 @@ sync_nodes() {
 
 mkdir -p "${ROOT_DIR}/runtime_stats"
 if [ "${RESET_RESULTS}" = "true" ] || [ ! -f "${RESULT_CSV}" ]; then
-    echo "Model,Params,Target_QPS,Shards,Nodes,Payload,Batch,Real_TPS,Server_All_TPS,Client_Avg_TPS,Final_InFlight,Measure_Seconds,Drain_Seconds,P90_Latency_ms,Mempool_Intra_ms,Consensus1_Intra_ms,Coord_RPC_ms,Prep_Mem_ms,Prep_Cons_ms,Commit_RPC_ms,Com_Mem_ms,Com_Cons_ms,PhaseSum_ms,Client_RPC_ms,Ingress_Queue_ms,Batch_Wait_ms,Block_Build_ms,Consensus_Commit_ms,App_Apply_ms,Protocol_Internal_ms,Kronos_PRBC_ms,Kronos_ACS_ms,Kronos_VACS_ms,Kronos_VOTE_ms,Kronos_LD_ms,Kronos_SIGN_ms,Matched_Lines,Measure_Matched_Lines" > "${RESULT_CSV}"
 fi
 
 cp "${ENV_FILE}" "${ENV_FILE}.bak"
@@ -168,25 +153,8 @@ set_env GEARBOX_LIVENESS_PERCENT "${GEARBOX_LIVENESS_PERCENT:-20}"
 set_env AHL_SERVER_BIN "transaction_server"
 set_env AHL_SERVER_EXTRA_ARGS ""
 set_env AHL_ENABLE_EC "false"
-set_env KRONOS_CPP_SHARD_NUM "${KRONOS_CPP_SHARDS}"
-set_env KRONOS_CPP_REPLICA_NUM "${KRONOS_CPP_REPLICAS_PER_SHARD}"
-set_env KRONOS_CPP_F "${KRONOS_CPP_F}"
-set_env KRONOS_CPP_SERVER_BIN "transaction_server_kronos_cpp"
-set_env KRONOS_CPP_ENABLE_PRBC "true"
-set_env KRONOS_CPP_PRBC_TIMEOUT_MS "${KRONOS_CPP_PRBC_TIMEOUT_MS:-3000}"
-set_env KRONOS_CPP_NETWORK_READY_WAIT_MS "${KRONOS_CPP_NETWORK_READY_WAIT_MS:-1500}"
-set_env KRONOS_CPP_INGRESS_WORKERS "${KRONOS_CPP_INGRESS_WORKERS:-1}"
-if [ "${KRONOS_CPP_REPLICAS_PER_SHARD}" -ge 16 ]; then
-    DEFAULT_KRONOS_CPP_MAX_ACTIVE_ROUNDS=2
 else
-    DEFAULT_KRONOS_CPP_MAX_ACTIVE_ROUNDS=8
 fi
-set_env KRONOS_CPP_MAX_ACTIVE_ROUNDS "${KRONOS_CPP_MAX_ACTIVE_ROUNDS:-${DEFAULT_KRONOS_CPP_MAX_ACTIVE_ROUNDS}}"
-set_env KRONOS_CPP_MAX_PASSIVE_ROUNDS "${KRONOS_CPP_MAX_PASSIVE_ROUNDS:-32}"
-set_env KRONOS_CPP_EPOCH_INTERVAL_MS "${KRONOS_CPP_EPOCH_INTERVAL_MS:-100}"
-set_env KRONOS_CPP_MIN_BATCH_WAIT_MS "${KRONOS_CPP_MIN_BATCH_WAIT_MS:-100}"
-set_env KRONOS_CPP_EMPTY_ROUND_INTERVAL_MS "${KRONOS_CPP_EMPTY_ROUND_INTERVAL_MS:-100}"
-set_env KRONOS_CPP_ENABLE_EC "false"
 set_env MAX_ITEMS_LIST "${MAX_ITEMS}"
 set_env TARGET_QPS_LIST "${QPS_LIST}"
 set_env TARGET_QPS_IS_PER_SHARD "${TARGET_QPS_IS_PER_SHARD}"
@@ -201,10 +169,7 @@ set_env REMOTE_USER "root"
 set_env REMOTE_WORK_DIR "/root/braft/example/transaction"
 set_env CLI_BIN "${ROOT_DIR}/bin/braft_cli"
 
-echo "=== TEEShard/Gearbox/AHL/Kronos latency-vs-TPS experiment ==="
-echo "TEEShard shards=${TEESHARD_SHARDS}, Gearbox shards=${GEARBOX_SHARDS}, AHL shards=${AHL_SHARDS}, Kronos shards=${KRONOS_CPP_SHARDS}"
 echo "replicas=${REPLICAS_PER_SHARD}, gearbox_replicas=${GEARBOX_REPLICAS}, ahl_replicas=${AHL_REPLICAS}"
-echo "kronos_replicas=${KRONOS_CPP_REPLICAS_PER_SHARD}, kronos_f=${KRONOS_CPP_F}, kronos_total_nodes=${KRONOS_CPP_TOTAL_NODES}"
 echo "total_logical_replicas=${TOTAL_LOGICAL_REPLICAS}"
 echo "models=${RUN_MODELS}"
 echo "hosts=${HOSTS_CSV}"
