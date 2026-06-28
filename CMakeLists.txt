@@ -8,9 +8,7 @@ project(TShard-RAFT C CXX)
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build -j$(nproc)
 #
-# Dependencies (auto-detected in order):
-#   1. vcpkg   — /root/vcpkg/installed/x64-linux  (original tdx1 environment)
-#   2. system  — apt-get / brew / standard paths
+# All dependencies are resolved through vcpkg at the path below.
 # ==============================================================================
 
 set(CMAKE_CXX_STANDARD 17)
@@ -18,59 +16,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
-# ---- Auto-detect dependency root (vcpkg or system) -----------------------------
-option(VCPKG_ROOT_DIR "vcpkg install root (e.g. /root/vcpkg/installed/x64-linux)" "")
-if(VCPKG_ROOT_DIR)
-    message(STATUS "Using VCPKG_ROOT_DIR=${VCPKG_ROOT_DIR}")
-    list(APPEND CMAKE_PREFIX_PATH "${VCPKG_ROOT_DIR}")
-    set(VCPKG_INC "${VCPKG_ROOT_DIR}/include")
-    set(VCPKG_LIB "${VCPKG_ROOT_DIR}/lib")
-    set(VCPKG_TOOLS "${VCPKG_ROOT_DIR}/tools/protobuf")
-    include_directories("${VCPKG_INC}")
-    link_directories("${VCPKG_LIB}")
-else()
-    # Try common locations
-    foreach(guess /root/vcpkg/installed/x64-linux ${HOME}/vcpkg/installed/x64-linux)
-        if(EXISTS "${guess}/lib" AND EXISTS "${guess}/include")
-            message(STATUS "Auto-detected vcpkg: ${guess}")
-            set(VCPKG_ROOT_DIR "${guess}")
-            list(APPEND CMAKE_PREFIX_PATH "${VCPKG_ROOT_DIR}")
-            set(VCPKG_INC "${VCPKG_ROOT_DIR}/include")
-            set(VCPKG_LIB "${VCPKG_ROOT_DIR}/lib")
-            set(VCPKG_TOOLS "${VCPKG_ROOT_DIR}/tools/protobuf")
-            include_directories("${VCPKG_INC}")
-            link_directories("${VCPKG_LIB}")
-            break()
-        endif()
-    endforeach()
-endif()
+# ---- vcpkg dependency root (same as original /root/braft build) -----------------
+set(VCPKG_PREFIX "/root/vcpkg/installed/x64-linux")
+list(APPEND CMAKE_PREFIX_PATH "${VCPKG_PREFIX}")
+include_directories("${VCPKG_PREFIX}/include")
+link_directories("${VCPKG_PREFIX}/lib")
+set(Protobuf_PROTOC_EXECUTABLE "${VCPKG_PREFIX}/tools/protobuf/protoc")
 
 # ---- Dependencies ----------------------------------------------------------------
 find_package(Protobuf REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
-
-# Override protoc to vcpkg version if vcpkg is in use
-if(VCPKG_ROOT_DIR AND EXISTS "${VCPKG_TOOLS}/protoc")
-    set(Protobuf_PROTOC_EXECUTABLE "${VCPKG_TOOLS}/protoc")
-    message(STATUS "Using vcpkg protoc: ${Protobuf_PROTOC_EXECUTABLE}")
-endif()
-
-# gflags
-find_path(gflags_INCLUDE_DIR NAMES gflags/gflags.h)
-find_library(gflags_LIBRARY NAMES gflags)
-if(NOT gflags_INCLUDE_DIR OR NOT gflags_LIBRARY)
-    message(FATAL_ERROR "gflags not found. Install: sudo apt-get install libgflags-dev")
-endif()
-message(STATUS "gflags: ${gflags_LIBRARY}")
-
-# glog
-find_path(glog_INCLUDE_DIR NAMES glog/logging.h)
-find_library(glog_LIBRARY NAMES glog libglog)
-if(NOT glog_INCLUDE_DIR OR NOT glog_LIBRARY)
-    message(FATAL_ERROR "glog not found. Install: sudo apt-get install libgoogle-glog-dev")
-endif()
-message(STATUS "glog: ${glog_LIBRARY}")
+find_package(gflags REQUIRED)
+find_package(glog REQUIRED)
 
 # LevelDB
 find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h)
@@ -78,7 +36,6 @@ find_library(LEVELDB_LIB NAMES leveldb)
 if(NOT LEVELDB_LIB)
     message(FATAL_ERROR "leveldb not found. Install: sudo apt-get install libleveldb-dev")
 endif()
-message(STATUS "leveldb: ${LEVELDB_LIB}")
 
 # brpc
 find_path(BRPC_INCLUDE_PATH NAMES brpc/server.h)
@@ -86,7 +43,6 @@ find_library(BRPC_LIBRARY NAMES brpc)
 if(NOT BRPC_LIBRARY)
     message(FATAL_ERROR "brpc not found. Install from: https://github.com/apache/brpc")
 endif()
-message(STATUS "brpc: ${BRPC_LIBRARY}")
 
 # liberasurecode (optional)
 find_path(ERASURECODE_INCLUDE_PATH NAMES erasurecode/erasurecode.h)
@@ -131,8 +87,6 @@ include_directories(
     ${CMAKE_CURRENT_BINARY_DIR}/braft
     ${BRPC_INCLUDE_PATH}
     ${LEVELDB_INCLUDE_PATH}
-    ${gflags_INCLUDE_DIR}
-    ${glog_INCLUDE_DIR}
 )
 if(ERASURECODE_LIB)
     include_directories(${ERASURECODE_INCLUDE_PATH})
@@ -164,8 +118,8 @@ set(SOURCES ${BRAFT_SOURCES} ${PROTO_SRCS})
 
 set(LINK_LIBS
     ${BRPC_LIBRARY}
-    ${gflags_LIBRARY}
-    ${glog_LIBRARY}
+    gflags
+    glog::glog
     protobuf::libprotobuf
     ${LEVELDB_LIB}
     ${CMAKE_THREAD_LIBS_INIT}
