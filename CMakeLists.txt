@@ -111,6 +111,8 @@ if(ERASURECODE_LIBRARY)
 endif()
 
 # ---- Protobuf Generation ----------------------------------------------------------
+# We generate into build/braft/ so that #include "braft/xxx.pb.h" resolves
+# via the ${CMAKE_CURRENT_BINARY_DIR} include directory.
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/braft")
 
 file(GLOB BRAFT_PROTOS "${PROJECT_SOURCE_DIR}/src/braft/*.proto")
@@ -122,8 +124,8 @@ foreach(PROTO ${BRAFT_PROTOS})
     add_custom_command(
         OUTPUT ${PROTO_SRC} ${PROTO_HDR}
         COMMAND ${Protobuf_PROTOC_EXECUTABLE}
-        --cpp_out=${CMAKE_CURRENT_BINARY_DIR}
-        -I${PROJECT_SOURCE_DIR}/src/braft
+        --cpp_out=${CMAKE_CURRENT_BINARY_DIR}/braft
+        -I${PROJECT_SOURCE_DIR}/src
         ${PROTO}
         DEPENDS ${PROTO} ${Protobuf_PROTOC_EXECUTABLE}
         COMMENT "Generating C++ code from ${PROTO}"
