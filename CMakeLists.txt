@@ -124,7 +124,7 @@ foreach(PROTO ${BRAFT_PROTOS})
     add_custom_command(
         OUTPUT ${PROTO_SRC} ${PROTO_HDR}
         COMMAND ${Protobuf_PROTOC_EXECUTABLE}
-        --cpp_out=${CMAKE_CURRENT_BINARY_DIR}/braft
+        --cpp_out=${CMAKE_CURRENT_BINARY_DIR}
         -I${PROJECT_SOURCE_DIR}/src
         ${PROTO}
         DEPENDS ${PROTO} ${Protobuf_PROTOC_EXECUTABLE}
