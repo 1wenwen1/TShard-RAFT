@@ -61,7 +61,7 @@ message(STATUS "brpc: ${BRPC_LIBRARY}")
 
 # liberasurecode — built by setup.sh to ${HOME}/.local/liberasurecode-install
 set(EC_PREFIX "${HOME}/.local/liberasurecode-install")
-find_path(ERASURECODE_INCLUDE_DIR NAMES erasurecode/erasurecode.h
+find_path(ERASURECODE_INCLUDE_DIR NAMES liberasurecode/erasurecode/erasurecode.h
     HINTS "${EC_PREFIX}/include" /usr/local/include)
 find_library(ERASURECODE_LIBRARY NAMES erasurecode
     HINTS "${EC_PREFIX}/lib" /usr/local/lib)
@@ -110,7 +110,7 @@ include_directories(
     ${glog_INCLUDE_DIR}
 )
 if(ERASURECODE_LIBRARY)
-    include_directories(${ERASURECODE_INCLUDE_DIR})
+    include_directories(${ERASURECODE_INCLUDE_DIR}/liberasurecode)
 endif()
 
 # ---- Protobuf Generation ----------------------------------------------------------
