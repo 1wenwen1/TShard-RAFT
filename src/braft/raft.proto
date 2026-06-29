@@ -1,6 +1,6 @@
 syntax="proto2";
 
-import "braft/enum.proto";
+import "enum.proto";
 
 package braft;
 option cc_generic_services = true;
