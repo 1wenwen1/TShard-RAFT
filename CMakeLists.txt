@@ -100,6 +100,7 @@ include_directories(
     ${PROJECT_SOURCE_DIR}/src
     ${PROJECT_SOURCE_DIR}/src/braft
     ${CMAKE_CURRENT_BINARY_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR}/braft
     ${BRPC_INCLUDE_DIR}
     ${LEVELDB_INCLUDE_DIR}
     ${gflags_INCLUDE_DIR}
