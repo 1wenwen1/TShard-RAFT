@@ -57,7 +57,7 @@ set_env RESET_RESULTS "${COMPARE_RESET_RESULTS:-true}"
 source "${TMP_ENV}"
 LOCAL_DIR="${LOCAL_WORK_DIR:-${ROOT_DIR}}"
 GEARBOX_REQUIRED_BIN="${GEARBOX_SERVER_BIN:-transaction_server}"
-for required in transaction_client transaction_server "${GEARBOX_REQUIRED_BIN}" transaction_server_ahl append_csv.py cluster_experiement.sh; do
+for required in transaction_client transaction_server "${GEARBOX_REQUIRED_BIN}" append_csv.py cluster_experiement.sh; do
     if [ ! -e "${LOCAL_DIR}/${required}" ]; then
         echo "[error] required file missing before experiment: ${LOCAL_DIR}/${required}" >&2
         echo "        build/sync binaries first, then rerun this wrapper." >&2

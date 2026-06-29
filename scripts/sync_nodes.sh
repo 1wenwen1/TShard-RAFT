@@ -63,8 +63,8 @@ default_binaries() {
     local optional=()
 
     if [ -n "${RUN_MODELS:-}" ]; then
-        models_include "ahl" && optional+=("transaction_server_ahl")
-        models_include "gearbox" && optional+=("transaction_server_gearbox")
+        
+        
         fi
     else
     fi

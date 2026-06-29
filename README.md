@@ -75,8 +75,6 @@ bash run_local.sh 3 3 30
 
 Binaries are in `build/benchmark/`:
 - `transaction_server` — TEEShard server
-- `transaction_server_gearbox` — Gearbox comparison
-- `transaction_server_ahl` — AHL reference-committee protocol
 - `transaction_client` — Benchmark workload generator
 - `braft_cli` — RAFT administration CLI
 

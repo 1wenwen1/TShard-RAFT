@@ -79,8 +79,6 @@ build_tshard() {
     echo "Build done. Binaries:"
     echo "  build/tools/braft_cli"
     echo "  build/benchmark/transaction_server"
-    echo "  build/benchmark/transaction_server_gearbox"
-    echo "  build/benchmark/transaction_server_ahl"
     echo "  build/benchmark/transaction_client"
     echo ""
     echo "Run local test:  bash run_local.sh 3 3 30"

@@ -12,8 +12,6 @@ Makefile
 # Binaries (built, not committed)
 transaction_server
 transaction_client
-transaction_server_gearbox
-transaction_server_ahl
 braft_cli
 
 # Runtime

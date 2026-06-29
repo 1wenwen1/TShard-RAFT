@@ -15,19 +15,18 @@ set(PROTO_HEADER transaction.pb.h)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
 # ---- Executables --------------------------------------------------------------
+# All protocol variants (TEEShard, Gearbox, AHL) use transaction_server.
+# Gearbox switches to reduced quorum via -gearbox_quorum_ratio runtime flag.
+# AHL uses different shard/replica parameters with same server binary.
 add_executable(transaction_client client.cpp ${PROTO_SRC} ${PROTO_HEADER})
 add_executable(transaction_server server.cpp ${PROTO_SRC} ${PROTO_HEADER})
-add_executable(transaction_server_gearbox server.cpp ${PROTO_SRC} ${PROTO_HEADER})
-add_executable(transaction_server_ahl server_ahl.cpp ${PROTO_SRC} ${PROTO_HEADER})
 
 # ---- Link --------------------------------------------------------------------
 target_link_libraries(transaction_client PRIVATE braft-static ${LINK_LIBS})
 target_link_libraries(transaction_server PRIVATE braft-static ${LINK_LIBS})
-target_link_libraries(transaction_server_gearbox PRIVATE braft-static ${LINK_LIBS})
-target_link_libraries(transaction_server_ahl PRIVATE braft-static ${LINK_LIBS})
 
 # ---- Defines -----------------------------------------------------------------
-foreach(TARGET_NAME transaction_client transaction_server transaction_server_gearbox transaction_server_ahl)
+foreach(TARGET_NAME transaction_client transaction_server)
     target_include_directories(${TARGET_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}
@@ -37,6 +36,3 @@ foreach(TARGET_NAME transaction_client transaction_server transaction_server_gea
         ${LEVELDB_INCLUDE_DIR}
     )
 endforeach()
-
-# Gearbox #define (quorum ratio variant built from same server.cpp)
-target_compile_definitions(transaction_server_gearbox PRIVATE GEARBOX_ENABLED)
