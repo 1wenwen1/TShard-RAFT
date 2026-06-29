@@ -63,3 +63,6 @@ experiment_results.csv
 
 # Generated protobuf (regenerated from .proto)
 *_pb2.py
+
+# brpc source clone (setup.sh)
+.local/

@@ -5,10 +5,16 @@ project(TShard-RAFT C CXX)
 # TShard-RAFT: TEE-based BFT Sharding Protocol with Modified braft Consensus Core
 #
 # Build:
+#   # One-time setup (see setup.sh or README.md)
+#   sudo apt-get install -y build-essential cmake libssl-dev libprotobuf-dev \
+#     protobuf-compiler libgflags-dev libgoogle-glog-dev libleveldb-dev
+#   # brpc must be built from source (15 min):
+#   git clone https://github.com/apache/brpc.git /tmp/brpc && cd /tmp/brpc
+#   cmake -B build && cmake --build build -j$(nproc) && sudo cmake --install build
+#
+#   # Then build TShard-RAFT:
 #   cmake -B build -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build -j$(nproc)
-#
-# All dependencies are resolved through vcpkg at the path below.
 # ==============================================================================
 
 set(CMAKE_CXX_STANDARD 17)
@@ -16,23 +22,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
-# ---- vcpkg dependency root (same as original /root/braft build) -----------------
-set(VCPKG_PREFIX "/root/vcpkg/installed/x64-linux")
-list(APPEND CMAKE_PREFIX_PATH "${VCPKG_PREFIX}")
-include_directories("${VCPKG_PREFIX}/include")
-link_directories("${VCPKG_PREFIX}/lib")
-set(Protobuf_PROTOC_EXECUTABLE "${VCPKG_PREFIX}/tools/protobuf/protoc")
-
-# ---- Dependencies ----------------------------------------------------------------
+# ---- Dependencies (portable: works with apt, brew, vcpkg, or manual) -----------
 find_package(Protobuf REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
+
+# gflags — many distributions ship libgflags without CMake config
 find_path(gflags_INCLUDE_DIR NAMES gflags/gflags.h)
 find_library(gflags_LIBRARY NAMES gflags)
 if(NOT gflags_INCLUDE_DIR OR NOT gflags_LIBRARY)
     message(FATAL_ERROR "gflags not found. Install: sudo apt-get install libgflags-dev")
 endif()
 message(STATUS "gflags: ${gflags_LIBRARY}")
+
+# glog — many distributions ship libglog without CMake config
 find_path(glog_INCLUDE_DIR NAMES glog/logging.h)
 find_library(glog_LIBRARY NAMES glog libglog)
 if(NOT glog_INCLUDE_DIR OR NOT glog_LIBRARY)
@@ -41,27 +44,29 @@ endif()
 message(STATUS "glog: ${glog_LIBRARY}")
 
 # LevelDB
-find_path(LEVELDB_INCLUDE_PATH NAMES leveldb/db.h)
-find_library(LEVELDB_LIB NAMES leveldb)
-if(NOT LEVELDB_LIB)
+find_path(LEVELDB_INCLUDE_DIR NAMES leveldb/db.h)
+find_library(LEVELDB_LIBRARY NAMES leveldb)
+if(NOT LEVELDB_LIBRARY)
     message(FATAL_ERROR "leveldb not found. Install: sudo apt-get install libleveldb-dev")
 endif()
+message(STATUS "leveldb: ${LEVELDB_LIBRARY}")
 
-# brpc
-find_path(BRPC_INCLUDE_PATH NAMES brpc/server.h)
+# brpc — must be built from source, installed to /usr/local by default
+find_path(BRPC_INCLUDE_DIR NAMES brpc/server.h)
 find_library(BRPC_LIBRARY NAMES brpc)
 if(NOT BRPC_LIBRARY)
-    message(FATAL_ERROR "brpc not found. Install from: https://github.com/apache/brpc")
+    message(FATAL_ERROR "brpc not found. Build from source: https://github.com/apache/brpc")
 endif()
+message(STATUS "brpc: ${BRPC_LIBRARY}")
 
 # liberasurecode (optional)
-find_path(ERASURECODE_INCLUDE_PATH NAMES erasurecode/erasurecode.h)
-find_library(ERASURECODE_LIB NAMES erasurecode)
-if(ERASURECODE_LIB)
-    message(STATUS "liberasurecode: ${ERASURECODE_LIB} -- EC support enabled")
+find_path(ERASURECODE_INCLUDE_DIR NAMES erasurecode/erasurecode.h)
+find_library(ERASURECODE_LIBRARY NAMES erasurecode)
+if(ERASURECODE_LIBRARY)
+    message(STATUS "liberasurecode: ${ERASURECODE_LIBRARY} — EC support enabled")
     add_definitions(-DBRAFT_WITH_EC)
 else()
-    message(STATUS "liberasurecode not found -- EC support disabled")
+    message(STATUS "liberasurecode not found — EC support disabled (optional)")
 endif()
 
 # ---- Compile Flags ---------------------------------------------------------------
@@ -69,7 +74,8 @@ set(COMMON_FLAGS "-O2 -pipe -Wall -W -fPIC -fstrict-aliasing -Wno-invalid-offset
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${COMMON_FLAGS} -std=c++17")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${COMMON_FLAGS}")
 
-execute_process(COMMAND bash -c "git rev-parse --short HEAD | tr -d '\n'" OUTPUT_VARIABLE BRAFT_REVISION)
+execute_process(COMMAND bash -c "git rev-parse --short HEAD 2>/dev/null || echo unknown" OUTPUT_VARIABLE BRAFT_REVISION)
+string(STRIP "${BRAFT_REVISION}" BRAFT_REVISION)
 set(GLOBAL_DEFINES
     -DBRPC_WITH_GLOG=1
     -DGFLAGS_NS=gflags
@@ -95,13 +101,13 @@ include_directories(
     ${PROJECT_SOURCE_DIR}/src/braft
     ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}/braft
-    ${BRPC_INCLUDE_PATH}
-    ${LEVELDB_INCLUDE_PATH}
+    ${BRPC_INCLUDE_DIR}
+    ${LEVELDB_INCLUDE_DIR}
     ${gflags_INCLUDE_DIR}
     ${glog_INCLUDE_DIR}
 )
-if(ERASURECODE_LIB)
-    include_directories(${ERASURECODE_INCLUDE_PATH})
+if(ERASURECODE_LIBRARY)
+    include_directories(${ERASURECODE_INCLUDE_DIR})
 endif()
 
 # ---- Protobuf Generation ----------------------------------------------------------
@@ -133,15 +139,15 @@ set(LINK_LIBS
     ${gflags_LIBRARY}
     ${glog_LIBRARY}
     protobuf::libprotobuf
-    ${LEVELDB_LIB}
+    ${LEVELDB_LIBRARY}
     ${CMAKE_THREAD_LIBS_INIT}
     OpenSSL::SSL
     OpenSSL::Crypto
     dl
     z
 )
-if(ERASURECODE_LIB)
-    list(APPEND LINK_LIBS ${ERASURECODE_LIB})
+if(ERASURECODE_LIBRARY)
+    list(APPEND LINK_LIBS ${ERASURECODE_LIBRARY})
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND LINK_LIBS rt)

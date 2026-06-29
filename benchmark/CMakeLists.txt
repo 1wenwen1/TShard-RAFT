@@ -39,7 +39,7 @@ foreach(TARGET_NAME transaction_client transaction_server transaction_server_gea
         ${PROJECT_SOURCE_DIR}/src
         ${gflags_INCLUDE_DIR}
         ${glog_INCLUDE_DIR}
-        ${LEVELDB_INCLUDE_PATH}
+        ${LEVELDB_INCLUDE_DIR}
     )
 endforeach()
 
