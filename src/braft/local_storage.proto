@@ -1,7 +1,7 @@
 syntax="proto2";
 
-import "raft.proto";
-import "local_file_meta.proto";
+import "braft/raft.proto";
+import "braft/local_file_meta.proto";
 
 package braft;
 
