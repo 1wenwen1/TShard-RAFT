@@ -825,8 +825,7 @@ private:
 int main(int argc, char* argv[]) {
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
-    google::InitGoogleLogging(argv[0]);
-    FLAGS_logtostderr = true;
+    InitGoogleLogging(argv[0]);
     // FLAGS_minloglevel = 0;
     // FLAGS_v = 4;
     // brpc
