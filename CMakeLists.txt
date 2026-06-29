@@ -61,7 +61,7 @@ message(STATUS "brpc: ${BRPC_LIBRARY}")
 
 # liberasurecode — built by setup.sh to $HOME/.local/liberasurecode-install
 set(EC_PREFIX "$ENV{HOME}/.local/liberasurecode-install")
-set(ERASURECODE_INCLUDE_DIR "${EC_PREFIX}/include/liberasurecode")
+set(ERASURECODE_INCLUDE_DIR "${EC_PREFIX}/include")
 find_library(ERASURECODE_LIBRARY NAMES erasurecode
     HINTS "${EC_PREFIX}/lib" /usr/local/lib)
 if(ERASURECODE_LIBRARY)

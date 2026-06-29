@@ -44,6 +44,9 @@ install_deps() {
     ./configure --prefix="${DEPS_DIR}/liberasurecode-install"
     make -j"${NPROC}"
     make install
+    # liberasurecode installs headers under include/liberasurecode/,
+    # but source code expects include/erasurecode/erasurecode.h
+    ln -sfn liberasurecode "${DEPS_DIR}/liberasurecode-install/include/erasurecode"
     echo "liberasurecode installed to ${DEPS_DIR}/liberasurecode-install"
 
     echo "=== [3/4] Building brpc from source (~15 min) ==="
