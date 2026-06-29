@@ -14,8 +14,9 @@ SHARD_NUM="${1:-3}"
 NODE_PER_SHARD="${2:-3}"
 DURATION_SEC="${3:-30}"
 BASE_PORT=8100
-BENCHMARK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../benchmark"
-BUILD_DIR="${BENCHMARK_DIR}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DIR="${SCRIPT_DIR}/build/benchmark"
+TOOLS_DIR="${SCRIPT_DIR}/build/tools"
 
 echo "=== TShard-RAFT Local Experiment ==="
 echo "    Shards: $SHARD_NUM, Nodes/Shard: $NODE_PER_SHARD, Duration: ${DURATION_SEC}s"
@@ -102,6 +103,22 @@ sleep 2
 killall -9 transaction_server 2>/dev/null || true
 killall -9 transaction_client 2>/dev/null || true
 
-echo "=== Done. Client log: /tmp/teeshard_runtime/client.log ==="
+echo "=== Done ==="
 echo ""
-grep -E "tps=|latency|FINAL" /tmp/teeshard_runtime/client.log | tail -20 || true
+echo "--- Server logs ---"
+for (( s=1; s<=SHARD_NUM; s++ )); do
+  for (( n=0; n<NODE_PER_SHARD; n++ )); do
+    log="/tmp/teeshard_runtime/Shard${s}_node${n}/server.log"
+    if [ -f "$log" ]; then
+      lines=$(wc -l < "$log")
+      echo "  Shard${s}_node${n}: ${lines} lines"
+    else
+      echo "  Shard${s}_node${n}: MISSING"
+    fi
+  done
+done
+echo ""
+echo "--- Client output (last 20 lines) ---"
+tail -20 /tmp/teeshard_runtime/client.log 2>/dev/null || echo "  (no client log)"
+echo ""
+echo "Full logs: /tmp/teeshard_runtime/"
