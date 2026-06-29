@@ -64,11 +64,11 @@ set(EC_PREFIX "$ENV{HOME}/.local/liberasurecode-install")
 set(ERASURECODE_INCLUDE_DIR "${EC_PREFIX}/include/liberasurecode")
 find_library(ERASURECODE_LIBRARY NAMES erasurecode
     HINTS "${EC_PREFIX}/lib" /usr/local/lib)
-if(EXISTS "${ERASURECODE_INCLUDE_DIR}/erasurecode/erasurecode.h" AND ERASURECODE_LIBRARY)
-    message(STATUS "liberasurecode: ${ERASURECODE_LIBRARY} (include: ${ERASURECODE_INCLUDE_DIR})")
+if(ERASURECODE_LIBRARY)
+    message(STATUS "liberasurecode: ${ERASURECODE_LIBRARY}")
     add_definitions(-DBRAFT_WITH_EC)
 else()
-    message(FATAL_ERROR "liberasurecode not found.\n  Header: ${ERASURECODE_INCLUDE_DIR}/erasurecode/erasurecode.h\n  Library: ${ERASURECODE_LIBRARY}\n  Run: bash setup.sh deps")
+    message(FATAL_ERROR "liberasurecode not found at ${EC_PREFIX}/lib\n  Run: bash setup.sh deps")
 endif()
 
 # ---- Compile Flags ---------------------------------------------------------------
