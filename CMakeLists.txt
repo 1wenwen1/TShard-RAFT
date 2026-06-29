@@ -157,7 +157,10 @@ add_library(braft-static STATIC ${SOURCES})
 set_target_properties(braft-static PROPERTIES OUTPUT_NAME braft CLEAN_DIRECT_OUTPUT 1)
 
 # ---- Subdirectories --------------------------------------------------------------
-add_subdirectory(test)
+option(BUILD_UNIT_TESTS "Build unit tests (requires GoogleTest)" OFF)
+if(BUILD_UNIT_TESTS)
+    add_subdirectory(test)
+endif()
 add_subdirectory(tools)
 add_subdirectory(benchmark)
 
