@@ -59,14 +59,17 @@ if(NOT BRPC_LIBRARY)
 endif()
 message(STATUS "brpc: ${BRPC_LIBRARY}")
 
-# liberasurecode (optional)
-find_path(ERASURECODE_INCLUDE_DIR NAMES erasurecode/erasurecode.h)
-find_library(ERASURECODE_LIBRARY NAMES erasurecode)
+# liberasurecode — built by setup.sh to ${HOME}/.local/liberasurecode-install
+set(EC_PREFIX "${HOME}/.local/liberasurecode-install")
+find_path(ERASURECODE_INCLUDE_DIR NAMES erasurecode/erasurecode.h
+    HINTS "${EC_PREFIX}/include" /usr/local/include)
+find_library(ERASURECODE_LIBRARY NAMES erasurecode
+    HINTS "${EC_PREFIX}/lib" /usr/local/lib)
 if(ERASURECODE_LIBRARY)
     message(STATUS "liberasurecode: ${ERASURECODE_LIBRARY} — EC support enabled")
     add_definitions(-DBRAFT_WITH_EC)
 else()
-    message(STATUS "liberasurecode not found — EC support disabled (optional)")
+    message(FATAL_ERROR "liberasurecode not found. Run: bash setup.sh deps")
 endif()
 
 # ---- Compile Flags ---------------------------------------------------------------

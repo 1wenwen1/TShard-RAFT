@@ -4,20 +4,25 @@
 #
 # Usage:
 #   bash setup.sh          # Install all deps and build
-#   bash setup.sh build    # Build only (deps already installed)
+#   bash setup.sh deps     # Install deps only
+#   bash setup.sh build    # Build TShard-RAFT only (deps already present)
 # ==============================================================================
 set -euo pipefail
 
 STAGE="${1:-all}"
 NPROC="${NPROC:-$(nproc)}"
+DEPS_DIR="${HOME}/.local"
 
 install_deps() {
-    echo "=== [1/3] Installing system packages ==="
+    echo "=== [1/4] Installing system packages ==="
     sudo apt-get update -qq
     sudo apt-get install -y \
         build-essential \
         cmake \
         git \
+        autoconf \
+        automake \
+        libtool \
         libssl-dev \
         libprotobuf-dev \
         protobuf-compiler \
@@ -27,8 +32,22 @@ install_deps() {
         python3 \
         python3-pip
 
-    echo "=== [2/3] Building brpc from source (~15 min) ==="
-    BRPC_SRC="${HOME}/.local/brpc"
+    echo "=== [2/4] Building liberasurecode from source (~2 min) ==="
+    EC_SRC="${DEPS_DIR}/liberasurecode"
+    if [ ! -d "${EC_SRC}" ]; then
+        git clone --depth 1 https://github.com/openstack/liberasurecode.git "${EC_SRC}"
+    fi
+    cd "${EC_SRC}"
+    if [ ! -f configure ]; then
+        ./autogen.sh
+    fi
+    ./configure --prefix="${DEPS_DIR}/liberasurecode-install"
+    make -j"${NPROC}"
+    make install
+    echo "liberasurecode installed to ${DEPS_DIR}/liberasurecode-install"
+
+    echo "=== [3/4] Building brpc from source (~15 min) ==="
+    BRPC_SRC="${DEPS_DIR}/brpc"
     if [ ! -d "${BRPC_SRC}" ]; then
         git clone --depth 1 https://github.com/apache/brpc.git "${BRPC_SRC}"
     fi
@@ -38,18 +57,19 @@ install_deps() {
     sudo cmake --install build
     echo "brpc installed to /usr/local"
 
-    echo "=== [3/3] Done ==="
+    echo "=== [4/4] Done ==="
     echo "TShard-RAFT dependencies are ready."
     echo ""
     echo "Now build TShard-RAFT:"
-    echo "  cd /path/to/TShard-RAFT"
+    echo "  cd $(dirname "${BASH_SOURCE[0]}")"
     echo "  cmake -B build -DCMAKE_BUILD_TYPE=Release"
     echo "  cmake --build build -j\$(nproc)"
 }
 
 build_tshard() {
     echo "=== Building TShard-RAFT ==="
-    cd "$(dirname "${BASH_SOURCE[0]}")"
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    cd "${SCRIPT_DIR}"
     cmake -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j"${NPROC}"
     echo ""
@@ -77,7 +97,7 @@ case "${STAGE}" in
     *)
         echo "Usage: bash setup.sh [all|deps|build]"
         echo "  all   — install deps + build TShard-RAFT (default)"
-        echo "  deps  — install system deps + brpc only"
+        echo "  deps  — install system deps + liberasurecode + brpc"
         echo "  build — build TShard-RAFT only (deps already present)"
         exit 1
         ;;
