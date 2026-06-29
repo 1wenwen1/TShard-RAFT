@@ -28,11 +28,6 @@ target_link_libraries(transaction_server_ahl PRIVATE braft-static ${LINK_LIBS})
 
 # ---- Defines -----------------------------------------------------------------
 foreach(TARGET_NAME transaction_client transaction_server transaction_server_gearbox transaction_server_ahl)
-    target_compile_definitions(${TARGET_NAME} PRIVATE
-        PROTOBUF_NAMESPACE_OPEN=namespace\ google\ {\ namespace\ protobuf\ {
-        PROTOBUF_NAMESPACE_CLOSE=}\ }
-        PROTOBUF_NAMESPACE_ID=google::protobuf
-    )
     target_include_directories(${TARGET_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}

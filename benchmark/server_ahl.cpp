@@ -920,7 +920,6 @@ int main(int argc, char* argv[]) {
     (void)FLAGS_gearbox_quorum_ratio;
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
-    InitGoogleLogging(argv[0]);
     if (FLAGS_is_ahl_reference_committee) {
         LOG(WARNING) << "transaction_server_ahl is a TEEShard-compatible AHL baseline; "
                      << "reference committee mode is accepted for experiment labels only.";
