@@ -5,6 +5,7 @@
 #include <vector>
 #include <deque>
 #include <mutex>
+#include <atomic>
 #include <functional>
 #include <utility>
 #include <bthread/bthread.h>
@@ -57,6 +58,11 @@ public:
     static void* block_producer_thread(void* arg);
     void produce_block();
 
+    // [Block-TPS saturation] called by the block closure when an applied block
+    // finishes (committed or failed), to release one in-flight slot. No-op unless
+    // -saturate_blocks_for_tps is on.
+    void on_block_done();
+
     // retry when failed to append block
     void readd_items(
         const std::vector<std::string>& txs,
@@ -90,6 +96,11 @@ private:
     std::string _current_group;
     std::vector<std::pair<PeerId, std::string>> _remote_peers;
     void parse_all_conf(const std::string& all_conf, const std::string& current_group);
+
+    // [Block-TPS saturation] count of applied-but-not-yet-committed saturated
+    // blocks, used for bounded-in-flight backpressure. Only consulted when
+    // -saturate_blocks_for_tps is on.
+    std::atomic<int> _inflight{0};
 };
 
 } // namespace braft

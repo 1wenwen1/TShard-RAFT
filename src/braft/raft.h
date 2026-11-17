@@ -125,7 +125,7 @@ inline std::ostream& operator<<(std::ostream& os, const Error& e) {
 
 // Basic message structure of libraft
 struct Task {
-    Task() : data(NULL), done(NULL), expected_term(-1) {}
+    Task() : data(NULL), done(NULL), expected_term(-1), height(0) {}
 
     // The data applied to StateMachine
     butil::IOBuf* data;
@@ -137,6 +137,13 @@ struct Task {
     // this Node if the value is not -1
     // Default: -1
     int64_t expected_term;
+
+    // Block height, set by BlockProducer from ProducedBlock::height. Only
+    // consumed by NodeImpl when EC distribution is enabled, so EC chunks are
+    // stored under the correct block height instead of always height 0.
+    // 0 means "not set" (legacy / non-block path). Gated, zero impact when EC
+    // is off or the caller leaves it 0.
+    int64_t height;
 };
 
 class IteratorImpl;
@@ -750,6 +757,13 @@ public:
 
     // init node
     int init(const NodeOptions& options);
+
+    // [deferred start] Join raft. init() leaves the node constructed but NOT a
+    // participant (state STATE_UNINITIALIZED, which is_active_state() reports as
+    // false, so every inbound raft RPC is rejected and the election timer is not
+    // armed). Call this once any pre-join work -- e.g. EC state reconstruction
+    // -- is finished.
+    int start();
 
     // shutdown local replica.
     // done is user defined function, maybe response to client or clean some resource

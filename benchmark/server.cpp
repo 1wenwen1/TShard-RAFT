@@ -17,10 +17,8 @@
 #include <iomanip>
 #include <deque>
 #include <unordered_map>
-#include <mutex>
-#include <unordered_map>
-#include <mutex>
 #include <map>
+#include <mutex>
 #include <fstream>
 #include <vector>
 #include <algorithm>
@@ -38,13 +36,38 @@ DEFINE_string(all_conf, "", "Configuration of all shards (format: ShardName:Conf
 DEFINE_int32(initial_account_num, 10, "Number of initial accounts to create (User0 ... UserN-1)");
 DEFINE_int32(block_interval, 5000, "Block production interval");
 DEFINE_int32(max_items_per_block, 2000, "Max items (txs) per block");
+DEFINE_int32(hot_map_reserve, 262144, "Initial bucket count for hot benchmark maps");
 DEFINE_int32(EC_K, 2, "Erasure Coding K parameter");
 DEFINE_int32(EC_M, 1, "Erasure Coding M parameter");
 DEFINE_bool(enable_ec, false, "Enable Erasure Coding distribution");
 
+// [Block-TPS saturation] -saturate_blocks_for_tps is defined in libbraft
+// (block_producer.cpp). When on, the block factory pads under-full blocks with
+// no-op txs up to -max_items_per_block so every committed block carries a full
+// batch; padding txs carry this payload size to match real block bytes and are
+// skipped during apply. Set -saturate_block_pad_payload_bytes to -payload_size.
+DECLARE_bool(saturate_blocks_for_tps);
+DEFINE_int32(saturate_block_pad_payload_bytes, 512,
+             "Payload bytes per padding tx when -saturate_blocks_for_tps is on; "
+             "match -payload_size for faithful block size.");
+DEFINE_bool(recover_from_ec, false,
+    "On startup, reconstruct shard state from EC chunks stored on other shards. "
+    "Used for shard-recovery fault-injection experiments. "
+    "Requires -enable_ec=true and valid -all_conf.");
+
+
 bvar::LatencyRecorder g_server_latency("server_tx_latency");
 bvar::LatencyRecorder g_commit_latency("server_commit_latency");
 
+static int64_t non_negative_delta(int64_t end_us, int64_t start_us) {
+    return end_us > start_us ? end_us - start_us : 0;
+}
+
+template <typename Map>
+static int64_t map_get_or(const Map& values, const std::string& key, int64_t fallback) {
+    typename Map::const_iterator it = values.find(key);
+    return it == values.end() ? fallback : it->second;
+}
 
 // Helper function to manually parse IPv6 addresses with brackets [IPv6]:port:idx
 // Standard braft::Configuration::parse_from uses sscanf which fails on brackets.
@@ -153,6 +176,7 @@ public:
         : _node(NULL)
         , _leader_term(-1)
         , _block_height(0)
+        , _recovery_done(true)
     {
         // hard-coded account for every shard
         // Initial money for testing
@@ -161,12 +185,32 @@ public:
         
         // Initialize accounts
         if (FLAGS_initial_account_num > 0) {
+            _accounts.reserve(static_cast<size_t>(FLAGS_initial_account_num) + 2);
             for (int i = 0; i < FLAGS_initial_account_num; ++i) {
                 std::string acc_name = "User" + std::to_string(i);
                 _accounts[acc_name].balance = 10000;
                 _accounts[acc_name].nonce = 0;
             }
         }
+
+        const size_t hot_reserve = static_cast<size_t>(std::max(1024, FLAGS_hot_map_reserve));
+        _pending_2pc_txs.reserve(hot_reserve);
+        _pending_client_rpcs.reserve(hot_reserve);
+        _submit_recv_map.reserve(hot_reserve);
+        _ingress_enqueue_us_map.reserve(hot_reserve);
+        _enqueue_done_map.reserve(hot_reserve);
+        _batch_wait_map.reserve(hot_reserve);
+        _block_build_us_map.reserve(hot_reserve);
+        _consensus1_start_map.reserve(hot_reserve);
+        _consensus2_start_map.reserve(hot_reserve);
+        _prepare_start_map.reserve(hot_reserve / 4);
+        _prepare_recv_map.reserve(hot_reserve / 4);
+        _prepare_apply_map.reserve(hot_reserve / 4);
+        _commit_recv_map.reserve(hot_reserve / 4);
+        _prepare_batch_wait_map.reserve(hot_reserve / 4);
+        _prepare_block_build_us_map.reserve(hot_reserve / 4);
+        _commit_batch_wait_map.reserve(hot_reserve / 4);
+        _commit_block_build_us_map.reserve(hot_reserve / 4);
 
         _accounts["A"].balance = 10000;
         _accounts["B"].balance = 10000;
@@ -206,6 +250,16 @@ public:
     void init(braft::Node* node) {
         _node = node;
 
+        // [recovery gate] Defence in depth against the height-collision bug:
+        // production stays closed until the shard's height is actually known.
+        // The deferred node start in main() (node.start() runs only AFTER the
+        // recovery) already removes the race this first guarded -- the node
+        // cannot be elected while it is still rebuilding. What it does NOT
+        // close is the other hole: a node whose recovery FAILED ("No blocks
+        // found on remote peers", PARTIAL RECOVERY, no EC peers) still joins
+        // raft, and must never build a block from _block_height == 0.
+        _recovery_done.store(!FLAGS_recover_from_ec);
+
         // use the block producer implemented in braft to batch transactions into blocks
         _node->block_producer()->set_block_factory([this](
             const std::vector<std::string>& txs_data,
@@ -214,34 +268,52 @@ public:
             const std::vector<std::string>& aborts_data
         ) -> braft::ProducedBlock {
             braft::ProducedBlock result;
+            // [recovery gate] Never build a block before the height is known.
+            // Returning an empty ProducedBlock makes produce_block() put the
+            // already-drained items back and return without calling apply()
+            // (block_producer.cpp: "if (block.data.empty()) { readd_items(...);
+            // return; }"), so no height is consumed and no raft entry is
+            // created. This MUST stay the first statement: the loops below
+            // already record latency-map side effects for the same tx_ids.
+            if (!_recovery_done.load()) {
+                return result;
+            }
             Block block;
             
-            int64_t now = butil::gettimeofday_us();
+            int64_t build_start_us = butil::gettimeofday_us();
+            std::vector<std::string> tx_ids;
+            std::vector<std::string> prepare_ids;
+            std::vector<std::string> commit_ids;
             for (const auto& data : txs_data) {
                 Transaction tx;
                 if (tx.ParseFromString(data)) {
                     *block.add_txs() = tx;
+                    tx_ids.push_back(tx.tx_id());
                     std::lock_guard<std::mutex> lock(_mutex);
                     if (tx.has_start_timestamp_us()) {
-                        _mempool_latency_map[tx.tx_id()] = now - tx.start_timestamp_us();
-                        _consensus1_start_map[tx.tx_id()] = now;
+                        int64_t enqueue_done = map_get_or(_enqueue_done_map, tx.tx_id(), build_start_us);
+                        _batch_wait_map[tx.tx_id()] = non_negative_delta(build_start_us, enqueue_done);
                     }
-                }
+                    }
             }
             for (const auto& data : prepares_data) {
                 PrepareRequest req;
                 if (req.ParseFromString(data)) {
                     *block.add_prepares() = req;
+                    prepare_ids.push_back(req.tx_id());
                     std::lock_guard<std::mutex> lock(_mutex);
-                    _prepare_start_map[req.tx_id()] = now;
+                    int64_t prep_recv = map_get_or(_prepare_recv_map, req.tx_id(), build_start_us);
+                    _prepare_batch_wait_map[req.tx_id()] = non_negative_delta(build_start_us, prep_recv);
                 }
             }
             for (const auto& data : commits_data) {
                 CommitRequest req;
                 if (req.ParseFromString(data)) {
                     *block.add_commits() = req;
+                    commit_ids.push_back(req.tx_id());
                     std::lock_guard<std::mutex> lock(_mutex);
-                    _consensus2_start_map[req.tx_id()] = now;
+                    int64_t com_recv = map_get_or(_commit_recv_map, req.tx_id(), build_start_us);
+                    _commit_batch_wait_map[req.tx_id()] = non_negative_delta(build_start_us, com_recv);
                 }
             }
             for (const auto& data : aborts_data) {
@@ -249,7 +321,36 @@ public:
                 if (req.ParseFromString(data)) *block.add_aborts() = req;
             }
 
-            if (block.txs_size() == 0 && block.prepares_size() == 0 && 
+            // [Block-TPS saturation] pad to a full batch with no-op txs so each
+            // committed block carries batch-sized payload, making Block_TPS =
+            // blocks/s * batch reflect saturated capacity. Padding txs use a
+            // sentinel tx_id ("__PAD__"), stay intra-shard, carry no
+            // start_timestamp_us, and are skipped in process_block; they are not
+            // added to tx_ids so no latency maps are polluted. Only active when
+            // -saturate_blocks_for_tps is on.
+            if (FLAGS_saturate_blocks_for_tps) {
+                int cur_items = block.txs_size() + block.prepares_size()
+                              + block.commits_size() + block.aborts_size();
+                int target = FLAGS_max_items_per_block;
+                if (target > cur_items) {
+                    int pad_bytes = FLAGS_saturate_block_pad_payload_bytes > 0
+                                  ? FLAGS_saturate_block_pad_payload_bytes : 0;
+                    std::string pad_payload(pad_bytes, 'x');
+                    for (int i = cur_items; i < target; ++i) {
+                        auto* d = block.add_txs();
+                        d->set_tx_id("__PAD__");
+                        d->set_sender("__PAD__");
+                        d->set_receiver("__PAD__");
+                        d->set_amount(0);
+                        d->set_nonce(0);
+                        d->set_sender_shard(FLAGS_group);
+                        d->set_receiver_shard(FLAGS_group);
+                        if (pad_bytes > 0) d->set_payload(pad_payload);
+                    }
+                }
+            }
+
+            if (block.txs_size() == 0 && block.prepares_size() == 0 &&
                 block.commits_size() == 0 && block.aborts_size() == 0) {
                 return result;
             }
@@ -268,6 +369,21 @@ public:
             if (block.SerializeToZeroCopyStream(&wrapper)) {
                 result.data = data.to_string();
                 result.height = block.header().height();
+                int64_t build_done_us = butil::gettimeofday_us();
+                int64_t block_build_us = non_negative_delta(build_done_us, build_start_us);
+                std::lock_guard<std::mutex> lock(_mutex);
+                for (const std::string& tx_id : tx_ids) {
+                    _block_build_us_map[tx_id] = block_build_us;
+                    _consensus1_start_map[tx_id] = build_done_us;
+                }
+                for (const std::string& tx_id : prepare_ids) {
+                    _prepare_block_build_us_map[tx_id] = block_build_us;
+                    _prepare_start_map[tx_id] = build_done_us;
+                }
+                for (const std::string& tx_id : commit_ids) {
+                    _commit_block_build_us_map[tx_id] = block_build_us;
+                    _consensus2_start_map[tx_id] = build_done_us;
+                }
             }
             return result;
         });
@@ -285,9 +401,9 @@ public:
                 conf.list_peers(&shard_peers);
                 
                 if (kv.first == FLAGS_group) {
-                     for (auto& p : shard_peers) local_peers.push_back({p, kv.first});
+                     for (auto& p : shard_peers) local_peers.emplace_back(p, kv.first);
                 } else {
-                     for (auto& p : shard_peers) remote_peers.push_back({p, kv.first});
+                     for (auto& p : shard_peers) remote_peers.emplace_back(p, kv.first);
                 }
             }
         }
@@ -295,7 +411,78 @@ public:
         std::vector<std::pair<braft::PeerId, std::string>> final_peers;
         int rot_offset = 0;
         if (!remote_peers.empty()) {
-            std::sort(remote_peers.begin(), remote_peers.end());
+            // ================= [EC spread] =================
+            // ONLY the first K+M entries of final_peers are ever used:
+            //   ECManager::distribute_chunks    -> i < chunks.size()  (== K+M)
+            //   ECManager::reconstruct_block    -> n_try = min(peers.size(), K+M)
+            //   ECManager::discover_max_height  -> try_peers = min(peers.size(), K+M)
+            // Chunk i lives on peers[i] and NOWHERE else (ec_manager.cpp:535-538),
+            // so those first K+M entries ARE this shard's complete holder set.
+            //
+            // Two orderings have been used here; each collapses a DIFFERENT
+            // dimension of that window, and only one of them is merely a
+            // performance problem:
+            //   (ip, port)  [PeerId's own order] -- a host's nodes are contiguous,
+            //       so the K+M window lands on 1-2 MACHINES. Load/IO problem.
+            //   (port, ip)  [previous override]  -- ports are
+            //       BASE_PORT + (shard-1)*PORT_STRIDE + node, so ordering by port
+            //       IS ordering by shard, and the window lands inside ONE SHARD.
+            //       CORRECTNESS problem: killing that single shard destroys K+M of
+            //       K+M chunks, recovery cannot decode, and the run reports
+            //       "PARTIAL RECOVERY: 0/N blocks, stopped at height=0,
+            //        elapsed_ms=0..14" (reconstruct_block returns "" for h=1 with
+            //       no network round trip, so the loop breaks immediately and
+            //       last_good_height stays 0).
+            //       Measured at 25 shards x 40 replicas with (port, ip): every one
+            //       of Shard1's six chunks landed on Shard2, and every one of
+            //       Shard2..Shard25's landed on Shard1. Killing {1,2,3,4,5} wiped
+            //       BOTH, i.e. the whole cluster's EC redundancy, and all five
+            //       targets reconstructed 0 blocks. M=2 bought nothing.
+            //
+            // The window must span K+M DISTINCT SHARDS, so that losing any M of
+            // them still leaves >= K chunks to decode. Host spread then follows
+            // for free: the per-shard node rotation maps equal node indices onto
+            // different hosts, so K+M entries drawn from K+M different shards also
+            // land on K+M different machines.
+            //
+            // Round-robin: one node from every other shard per pass. Deterministic
+            // (same all_conf and same FLAGS_group on every node of the shard),
+            // which is what keeps "chunk i -> peers[i]" consistent across the
+            // shard -- if two nodes disagreed on the order they would disagree on
+            // where chunk i lives.
+            {
+                std::map<std::string, std::vector<std::pair<braft::PeerId, std::string>>> by_shard;
+                for (const auto& p : remote_peers) {
+                    by_shard[p.second].push_back(p);
+                }
+
+                size_t max_nodes = 0;
+                for (auto& kv : by_shard) {
+                    // stable node order inside each shard, so pass r means
+                    // "node r of every shard"
+                    std::sort(kv.second.begin(), kv.second.end(),
+                              [](const std::pair<braft::PeerId, std::string>& a,
+                                 const std::pair<braft::PeerId, std::string>& b) {
+                                  if (a.first.addr.port != b.first.addr.port) {
+                                      return a.first.addr.port < b.first.addr.port;
+                                  }
+                                  return a.first < b.first;
+                              });
+                    if (kv.second.size() > max_nodes) {
+                        max_nodes = kv.second.size();
+                    }
+                }
+
+                remote_peers.clear();
+                remote_peers.reserve(by_shard.size() * max_nodes);
+                for (size_t r = 0; r < max_nodes; ++r) {
+                    for (const auto& kv : by_shard) {
+                        if (r < kv.second.size()) {
+                            remote_peers.push_back(kv.second[r]);
+                        }
+                    }
+                }
+            }
             
             if (FLAGS_group.find("Shard") == 0) {
                  try {
@@ -312,17 +499,140 @@ public:
         }
         
         if (!local_peers.empty()) {
-             std::sort(local_peers.begin(), local_peers.end());
+             // Local peers keep the (port, ip) order. This tail is only reached
+             // when remote_count < K+M, i.e. fewer than K+M other shards exist.
+             // A killed shard cannot read its own chunks anyway (its data was
+             // wiped with the rest of it), so this is a degenerate fallback and
+             // not a fault-tolerance path -- do NOT count it as spare chunks.
+             std::sort(local_peers.begin(), local_peers.end(),
+                       [](const std::pair<braft::PeerId, std::string>& a,
+                          const std::pair<braft::PeerId, std::string>& b) {
+                           if (a.first.addr.port != b.first.addr.port) {
+                               return a.first.addr.port < b.first.addr.port;
+                           }
+                           return a.first < b.first;
+                       });
              final_peers.insert(final_peers.end(), local_peers.begin(), local_peers.end());
         }
 
         if (FLAGS_enable_ec && !final_peers.empty()) {
+            // [EC-DBG] print the BlockProducer peer list BEFORE overwrite — if it
+            // was left as parse_all_conf's remote-only list (80) or empty, node.cpp
+            // distribution may have used the wrong targets.
+            const auto& _prev_peers = _node->block_producer()->get_ec_peers();
+            LOG(INFO) << "EC peers before set_ec_peers: " << _prev_peers.size()
+                      << " (will set " << final_peers.size() << ")";
             _node->block_producer()->set_ec_peers(final_peers);
             LOG(INFO) << "Set " << final_peers.size() << " peers for EC (Remote: " << remote_peers.size() << ", Local: " << local_peers.size() << "). Offset: " << rot_offset;
         }
 
         _node->block_producer()->start();
     }
+
+    // ======== Shard Recovery: EC-based state reconstruction ========
+    // Called BEFORE the node starts accepting client requests (before
+    // RunUntilAskedToQuit). Reconstructs all committed blocks from EC
+    // chunks stored on other shards.
+    // This function is only invoked when --recover_from_ec=true.
+    void recover_shard_from_ec(braft::Node* node) {
+        auto* ec_mgr = node->ec_manager();
+        if (!ec_mgr) {
+            LOG(ERROR) << "[Shard-Recovery] No ECManager available, cannot recover";
+            return;
+        }
+
+        auto ec_peers = node->block_producer()->get_ec_peers();
+        if (ec_peers.empty()) {
+            LOG(ERROR) << "[Shard-Recovery] No EC peers configured, cannot recover. "
+                       << "Make sure -all_conf includes other shards and -enable_ec=true.";
+            return;
+        }
+
+        LOG(INFO) << "[Shard-Recovery] ========================================";
+        LOG(INFO) << "[Shard-Recovery] Starting EC shard recovery";
+        LOG(INFO) << "[Shard-Recovery] Group=" << FLAGS_group
+                  << " EC_K=" << FLAGS_EC_K << " EC_M=" << FLAGS_EC_M
+                  << " Peers=" << ec_peers.size();
+        LOG(INFO) << "[Shard-Recovery] ========================================";
+
+        // Step 1: Discover the maximum recoverable block height
+        int64_t max_h = ec_mgr->discover_max_height(FLAGS_group, ec_peers);
+        if (max_h <= 0) {
+            LOG(WARNING) << "[Shard-Recovery] No blocks found on remote peers. "
+                         << "Skipping recovery (starting fresh).";
+            return;
+        }
+
+        LOG(INFO) << "[Shard-Recovery] Max recoverable height=" << max_h;
+
+        // Step 2: Reconstruct each block and apply to state machine
+        int64_t start_time = butil::gettimeofday_us();
+        int recovered = 0;
+        int64_t last_good_height = 0;
+
+        for (int64_t h = 1; h <= max_h; h++) {
+            std::string block_data = ec_mgr->reconstruct_block(FLAGS_group, h, ec_peers);
+            if (block_data.empty()) {
+                LOG(WARNING) << "[Shard-Recovery] Failed to reconstruct height=" << h
+                             << " -- stopping recovery at height=" << (h - 1);
+                break;
+            }
+
+            Block block;
+            butil::IOBuf buf;
+            buf.append(block_data);
+            butil::IOBufAsZeroCopyInputStream wrapper(buf);
+            if (!block.ParseFromZeroCopyStream(&wrapper)) {
+                LOG(WARNING) << "[Shard-Recovery] Failed to parse protobuf Block at height=" << h
+                             << " data_size=" << block_data.size();
+                break;
+            }
+
+            // Apply the recovered block.
+            // process_block acquires _mutex internally; safe since no concurrency yet.
+            process_block(block);
+            recovered++;
+            last_good_height = h;
+
+            if (h % 100 == 0) {
+                LOG(INFO) << "[Shard-Recovery] Progress: " << h << "/" << max_h
+                          << " blocks recovered";
+            }
+        }
+
+        // Step 3: Set block height so new blocks continue from recovered height+1
+        if (last_good_height > 0) {
+            _block_height.store(last_good_height);
+        }
+
+        int64_t elapsed_ms = (butil::gettimeofday_us() - start_time) / 1000;
+
+        LOG(INFO) << "[Shard-Recovery] ========================================";
+        if (recovered < max_h) {
+            // Blocks must be applied contiguously from height 1, so a failure at
+            // height h means everything above h is unreachable. Report LOUDLY:
+            // the state machine now holds only `recovered` blocks of history and
+            // its state is NOT the shard's real state.
+            LOG(ERROR) << "[Shard-Recovery] PARTIAL RECOVERY: " << recovered
+                       << "/" << max_h << " blocks, stopped at height="
+                       << last_good_height
+                       << " -- shard state is INCOMPLETE, elapsed_ms=" << elapsed_ms;
+        } else {
+            LOG(INFO) << "[Shard-Recovery] Recovery complete: "
+                      << recovered << "/" << max_h << " blocks"
+                      << " height=" << last_good_height
+                      << " elapsed_ms=" << elapsed_ms;
+            // [recovery gate] ONLY a full recovery opens production. Every other
+            // exit above leaves it closed on purpose -- "No blocks found on
+            // remote peers" (max_h<=0), "No ECManager"/"No EC peers" and the
+            // PARTIAL RECOVERY branch all mean this node does NOT know the
+            // shard's height. Such a node must never build a block: it would
+            // start the height sequence at 0 again and overwrite history.
+            _recovery_done.store(true);
+        }
+        LOG(INFO) << "[Shard-Recovery] ========================================";
+    }
+
 
     // --- Raft StateMachine Impl ---
     // Called when new log entries are committed
@@ -386,18 +696,26 @@ public:
         _leader_term.store(-1, std::memory_order_release);
         
         // Clean up pending RPCs to prevent client hangs and memory leaks
-        std::map<std::string, std::pair<transaction::SubmitTxResponse*, google::protobuf::Closure*>> tmp;
+        std::unordered_map<std::string, std::pair<transaction::SubmitTxResponse*, google::protobuf::Closure*>> tmp;
         {
             std::lock_guard<std::mutex> lock(_mutex);
             tmp.swap(_pending_client_rpcs);
             // clear wait maps to avoid leak over time
-            _mempool_latency_map.clear();
+            _submit_recv_map.clear();
+            _ingress_enqueue_us_map.clear();
+            _enqueue_done_map.clear();
+            _batch_wait_map.clear();
+            _block_build_us_map.clear();
             _consensus1_start_map.clear();
             _consensus2_start_map.clear();
             _prepare_start_map.clear();
             _prepare_recv_map.clear();
             _prepare_apply_map.clear();
             _commit_recv_map.clear();
+            _prepare_batch_wait_map.clear();
+            _prepare_block_build_us_map.clear();
+            _commit_batch_wait_map.clear();
+            _commit_block_build_us_map.clear();
         }
         for (auto& pair : tmp) {
             pair.second.first->set_success(false);
@@ -421,10 +739,23 @@ public:
 
     // --- Logic ---
     void add_to_mempool(const Transaction& tx) {
+        int64_t enqueue_start_us = butil::gettimeofday_us();
         std::string data;
         tx.SerializeToString(&data);
         _node->block_producer()->add_tx(data);
+        int64_t enqueue_done_us = butil::gettimeofday_us();
+        std::lock_guard<std::mutex> lock(_mutex);
+        _ingress_enqueue_us_map[tx.tx_id()] = non_negative_delta(enqueue_done_us, enqueue_start_us);
+        _enqueue_done_map[tx.tx_id()] = enqueue_done_us;
         // LOG(INFO) << "Added tx " << tx.tx_id() << " to mempool.";
+    }
+
+    void record_submit_receive(const Transaction& tx, int64_t submit_recv_us) {
+        if (!tx.has_start_timestamp_us()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
+        _submit_recv_map[tx.tx_id()] = submit_recv_us;
     }
 
     // 2PC Request Pools
@@ -460,9 +791,64 @@ public:
     bool is_leader() const { return _leader_term.load(std::memory_order_acquire) > 0; }
 
 private:
+    struct ClientReply {
+        transaction::SubmitTxResponse* response;
+        google::protobuf::Closure* done;
+        bool success;
+        std::string message;
+    };
+
+    void queue_client_reply_locked(const std::string& tx_id,
+                                   bool success,
+                                   const std::string& message,
+                                   std::vector<ClientReply>* replies) {
+        auto it = _pending_client_rpcs.find(tx_id);
+        if (it == _pending_client_rpcs.end()) {
+            return;
+        }
+        replies->push_back(ClientReply{it->second.first, it->second.second, success, message});
+        _pending_client_rpcs.erase(it);
+    }
+
+    static void run_client_replies(std::vector<ClientReply>* replies) {
+        for (ClientReply& reply : *replies) {
+            if (!reply.done) {
+                continue;
+            }
+            reply.response->set_success(reply.success);
+            reply.response->set_message(reply.message);
+            reply.done->Run();
+        }
+        replies->clear();
+    }
+
     void process_block(const Block& block) {
         std::unique_lock<std::mutex> lock(_mutex);
+        struct CoordinatorLaunch {
+            std::string tx_id;
+            std::string tx_data;
+            std::string receiver_shard;
+            std::string target_conf;
+        };
+        std::vector<CoordinatorLaunch> coordinator_launches;
+        std::vector<ClientReply> client_replies;
         _block_height.store(block.header().height());
+
+        // [Block-TPS] Log committed block stats for block-based TPS measurement.
+        // Counted BEFORE processing so we capture the exact block composition.
+        int _block_txs = block.txs_size();
+        int _block_prepares = block.prepares_size();
+        int _block_commits = block.commits_size();
+        int _block_aborts = block.aborts_size();
+        int _block_total = _block_txs + _block_prepares + _block_commits + _block_aborts;
+        LOG(INFO) << "BLOCK_COMMITTED shard=" << FLAGS_group
+                  << " height=" << block.header().height()
+                  << " txs=" << _block_txs
+                  << " prepares=" << _block_prepares
+                  << " commits=" << _block_commits
+                  << " aborts=" << _block_aborts
+                  << " total_items=" << _block_total
+                  << " ts=" << block.header().timestamp();
 
         // 1. Process Prepares (Participant)
         for (const auto& req : block.prepares()) {
@@ -480,26 +866,36 @@ private:
 
                 if (tx.receiver_shard() == FLAGS_group) {
                     // [Participant] 作为真实的接收方，为目标账户充值
+                    int64_t apply_start_us = butil::gettimeofday_us();
                     _accounts[tx.receiver()].balance += tx.amount();
                     
                     // [关键修复: 只在Leader上测算打印避免时延阶梯分层现象]
                     if (is_leader() && tx.has_start_timestamp_us()) {
-                        int64_t now = butil::gettimeofday_us();
-                        int64_t latency_us = now - tx.start_timestamp_us();
                         std::string tid = req.tx_id();
                         int64_t tx_start = tx.start_timestamp_us();
                         int64_t prep_recv = _prepare_recv_map.count(tid) ? _prepare_recv_map[tid] : tx_start;
-                        int64_t prep_start = _prepare_start_map.count(tid) ? _prepare_start_map[tid] : prep_recv;
-                        int64_t prep_apply = _prepare_apply_map.count(tid) ? _prepare_apply_map[tid] : prep_start;
-                        int64_t com_recv = _commit_recv_map.count(tid) ? _commit_recv_map[tid] : prep_apply;
-                        int64_t com_start = _consensus2_start_map.count(tid) ? _consensus2_start_map[tid] : com_recv;
+                        int64_t prep_start = map_get_or(_prepare_start_map, tid, prep_recv);
+                        int64_t prep_apply = map_get_or(_prepare_apply_map, tid, prep_start);
+                        int64_t com_recv = map_get_or(_commit_recv_map, tid, prep_apply);
+                        int64_t com_start = map_get_or(_consensus2_start_map, tid, com_recv);
+                        int64_t commit_block_build = map_get_or(_commit_block_build_us_map, tid, 0);
 
-                        int64_t phase1_coord_rpc = prep_recv > tx_start ? prep_recv - tx_start : 0;
-                        int64_t phase2_prep_mem = prep_start > prep_recv ? prep_start - prep_recv : 0;
-                        int64_t phase3_prep_cons = prep_apply > prep_start ? prep_apply - prep_start : 0;
-                        int64_t phase4_commit_rpc = com_recv > prep_apply ? com_recv - prep_apply : 0;
-                        int64_t phase5_com_mem = com_start > com_recv ? com_start - com_recv : 0;
-                        int64_t phase6_com_cons = now > com_start ? now - com_start : 0;
+                        int64_t phase1_coord_rpc = non_negative_delta(prep_recv, tx_start);
+                        int64_t phase2_prep_mem = map_get_or(_prepare_batch_wait_map, tid,
+                                                              non_negative_delta(prep_start, prep_recv));
+                        int64_t phase3_prep_cons = map_get_or(_prepare_block_build_us_map, tid, 0) +
+                                                    non_negative_delta(prep_apply, prep_start);
+                        int64_t phase4_commit_rpc = non_negative_delta(com_recv, prep_apply);
+                        int64_t phase5_com_mem = map_get_or(_commit_batch_wait_map, tid,
+                                                            non_negative_delta(com_start, com_recv));
+                        int64_t phase6_com_cons_no_app = commit_block_build +
+                                                         non_negative_delta(apply_start_us, com_start);
+                        int64_t now = butil::gettimeofday_us();
+                        int64_t app_apply_us = non_negative_delta(now, apply_start_us);
+                        int64_t latency_us = non_negative_delta(now, tx_start);
+                        int64_t phase6_com_cons = phase6_com_cons_no_app + app_apply_us;
+                        int64_t phase_sum = phase1_coord_rpc + phase2_prep_mem + phase3_prep_cons +
+                                            phase4_commit_rpc + phase5_com_mem + phase6_com_cons;
 
                         LOG(INFO) << "E2E-Latency cross-commit tx=" << req.tx_id() << " shard=" << FLAGS_group 
                                   << " Latency=" << latency_us << "us"
@@ -508,15 +904,28 @@ private:
                                   << " Prep_Cons=" << phase3_prep_cons << "us"
                                   << " Commit_RPC=" << phase4_commit_rpc << "us"
                                   << " Com_Mem=" << phase5_com_mem << "us"
-                                  << " Com_Cons=" << phase6_com_cons << "us";
+                                  << " Com_Cons=" << phase6_com_cons << "us"
+                                  << " PhaseSum=" << phase_sum << "us"
+                                  << " Client_RPC=0us"
+                                  << " Ingress_Queue=0us"
+                                  << " Batch_Wait=" << (phase2_prep_mem + phase5_com_mem) << "us"
+                                  << " Block_Build=" << (map_get_or(_prepare_block_build_us_map, tid, 0) + commit_block_build) << "us"
+                                  << " Consensus_Commit=" << (non_negative_delta(prep_apply, prep_start) + non_negative_delta(apply_start_us, com_start)) << "us"
+                                  << " App_Apply=" << app_apply_us << "us"
+                                  << " Protocol_Internal=0us"
+                                  << " Kronos_PRBC=0us"
+                                  << " Kronos_ACS=0us"
+                                  << " Kronos_VACS=0us";
 
                         _prepare_recv_map.erase(tid);
                         _prepare_start_map.erase(tid);
                         _prepare_apply_map.erase(tid);
                         _commit_recv_map.erase(tid);
                         _consensus2_start_map.erase(tid);
-                        _mempool_latency_map.erase(tid);
-                        _consensus1_start_map.erase(tid);
+                        _prepare_batch_wait_map.erase(tid);
+                        _prepare_block_build_us_map.erase(tid);
+                        _commit_batch_wait_map.erase(tid);
+                        _commit_block_build_us_map.erase(tid);
                     }
                     LOG(INFO) << "  [2PC] Commit " << req.tx_id()
                               << ". Credited " << tx.amount() << " to " << tx.receiver()
@@ -524,7 +933,7 @@ private:
                 } else {
                     // [Coordinator] 作为发送方，这个是已完成的自我清理指令，无需操作
                     // LOG(INFO) << "  [2PC] Coordinator self-cleanup tx=" << req.tx_id();
-                    reply_client_rpc(req.tx_id(), true, "Cross-shard tx committed successfully");
+                    queue_client_reply_locked(req.tx_id(), true, "Cross-shard tx committed successfully", &client_replies);
                 }
             } else {
                 LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
@@ -550,12 +959,17 @@ private:
 
         // 4. Process Transactions (Coordinator处理原交易)
         for (const auto& tx : block.txs()) {
+            // [Block-TPS saturation] skip no-op padding txs: no account update,
+            // no E2E-Latency line, no coordinator launch, no client reply.
+            if (tx.tx_id() == "__PAD__") {
+                continue;
+            }
             if (_accounts[tx.sender()].balance < tx.amount()){
                 LOG(WARNING) << "  [Tx] Insufficient balance for tx " << tx.tx_id() 
                             << " from " << tx.sender() 
                             << ". Required: " << tx.amount() 
                             << ", Available: " << _accounts[tx.sender()].balance;
-                reply_client_rpc(tx.tx_id(), false, "Insufficient balance");
+                queue_client_reply_locked(tx.tx_id(), false, "Insufficient balance", &client_replies);
                 continue;
             } // 余额不足
 
@@ -564,21 +978,51 @@ private:
 
             if (tx.receiver_shard() == FLAGS_group) {
                 // 本片内部处理 (Intra)
+                int64_t apply_start_us = butil::gettimeofday_us();
                 _accounts[tx.receiver()].balance += tx.amount();
                 
                 // [关键修复: 只在Leader测算]
                 if (is_leader() && tx.has_start_timestamp_us()) {
                     int64_t now = butil::gettimeofday_us();
-                    int64_t latency_us = now - tx.start_timestamp_us();
-                    int64_t mempool_us = _mempool_latency_map[tx.tx_id()];
-                    int64_t cons_start = _consensus1_start_map[tx.tx_id()];
-                    int64_t cons1_us = now - cons_start;
+                    const std::string tid = tx.tx_id();
+                    int64_t tx_start = tx.start_timestamp_us();
+                    int64_t submit_recv = map_get_or(_submit_recv_map, tid, tx_start);
+                    int64_t client_rpc_us = non_negative_delta(submit_recv, tx_start);
+                    int64_t ingress_enqueue_us = map_get_or(_ingress_enqueue_us_map, tid, 0);
+                    int64_t batch_wait_us = map_get_or(_batch_wait_map, tid, 0);
+                    int64_t block_build_us = map_get_or(_block_build_us_map, tid, 0);
+                    int64_t cons_start = map_get_or(_consensus1_start_map, tid, submit_recv);
+                    int64_t consensus_commit_us = non_negative_delta(apply_start_us, cons_start);
+                    int64_t app_apply_us = non_negative_delta(now, apply_start_us);
+                    int64_t latency_us = non_negative_delta(now, tx_start);
+                    int64_t mempool_us = client_rpc_us + ingress_enqueue_us + batch_wait_us;
+                    int64_t cons1_us = block_build_us + consensus_commit_us + app_apply_us;
+                    int64_t phase_sum = mempool_us + cons1_us;
                     
-                    LOG(INFO) << "E2E-Latency intra tx=" << tx.tx_id() << " shard=" << FLAGS_group << " Latency=" << latency_us << "us" << " Mempool_Wait=" << mempool_us << "us" << " Consensus1=" << cons1_us << "us";
+                    LOG(INFO) << "E2E-Latency intra tx=" << tx.tx_id()
+                              << " shard=" << FLAGS_group
+                              << " Latency=" << latency_us << "us"
+                              << " Mempool_Wait=" << mempool_us << "us"
+                              << " Consensus1=" << cons1_us << "us"
+                              << " PhaseSum=" << phase_sum << "us"
+                              << " Client_RPC=" << client_rpc_us << "us"
+                              << " Ingress_Queue=" << ingress_enqueue_us << "us"
+                              << " Batch_Wait=" << batch_wait_us << "us"
+                              << " Block_Build=" << block_build_us << "us"
+                              << " Consensus_Commit=" << consensus_commit_us << "us"
+                              << " App_Apply=" << app_apply_us << "us"
+                              << " Protocol_Internal=0us"
+                              << " Kronos_PRBC=0us"
+                              << " Kronos_ACS=0us"
+                              << " Kronos_VACS=0us";
 
-                    _mempool_latency_map.erase(tx.tx_id());
-                    _consensus1_start_map.erase(tx.tx_id());
-                    reply_client_rpc(tx.tx_id(), true, "Intra tx processed successfully");
+                    _submit_recv_map.erase(tid);
+                    _ingress_enqueue_us_map.erase(tid);
+                    _enqueue_done_map.erase(tid);
+                    _batch_wait_map.erase(tid);
+                    _block_build_us_map.erase(tid);
+                    _consensus1_start_map.erase(tid);
+                    queue_client_reply_locked(tx.tx_id(), true, "Intra tx processed successfully", &client_replies);
                 }
             } else {
                 // [关键修复] Coordinator 开启2PC前必须把自己存入Pending！否则会导致上面的 not found
@@ -592,9 +1036,24 @@ private:
                     if (_shard_confs.count(tx.receiver_shard())) {
                         target_conf = _shard_confs[tx.receiver_shard()];
                     }
-                    _node->transaction_coordinator()->start(tx.tx_id(), tx_data, tx.receiver_shard(), target_conf);
+                    CoordinatorLaunch launch;
+                    launch.tx_id = tx.tx_id();
+                    launch.tx_data = tx_data;
+                    launch.receiver_shard = tx.receiver_shard();
+                    launch.target_conf = target_conf;
+                    coordinator_launches.push_back(launch);
                 }
             }
+        }
+
+        lock.unlock();
+        run_client_replies(&client_replies);
+        for (const auto& launch : coordinator_launches) {
+            _node->transaction_coordinator()->start(
+                launch.tx_id,
+                launch.tx_data,
+                launch.receiver_shard,
+                launch.target_conf);
         }
     }
     void on_prepare(const braft::PrepareRequest& request, braft::PrepareResponse* response, google::protobuf::Closure* done) override {
@@ -656,52 +1115,44 @@ private:
     braft::Node* _node;
     std::atomic<int64_t> _leader_term;
     std::atomic<int64_t> _block_height;
+    // [recovery gate] True only once the node's block height is KNOWN. While it
+    // is false the block factory refuses to build a block, so the producer can
+    // never consume a height that was not established. Set in init() from
+    // -recover_from_ec, and opened ONLY on a full recovery in
+    // recover_shard_from_ec().
+    std::atomic<bool> _recovery_done;
     
     std::mutex _mutex;
-    std::map<std::string, AccountState> _accounts;
-    std::map<std::string, Transaction> _pending_2pc_txs;
-    std::map<std::string, std::string> _shard_confs;
+    std::unordered_map<std::string, AccountState> _accounts;
+    std::unordered_map<std::string, Transaction> _pending_2pc_txs;
+    std::unordered_map<std::string, std::string> _shard_confs;
     
-    // Timing maps for fine-grained E2E measurement
-    std::map<std::string, int64_t> _mempool_latency_map;
-    std::map<std::string, int64_t> _consensus1_start_map;
-    std::map<std::string, int64_t> _consensus2_start_map;
-    std::map<std::string, int64_t> _prepare_start_map;
-    std::map<std::string, int64_t> _prepare_recv_map;
-    std::map<std::string, int64_t> _prepare_apply_map;
-    std::map<std::string, int64_t> _commit_recv_map;
+    // Timing maps for closed, fine-grained E2E measurement.
+    std::unordered_map<std::string, int64_t> _submit_recv_map;
+    std::unordered_map<std::string, int64_t> _ingress_enqueue_us_map;
+    std::unordered_map<std::string, int64_t> _enqueue_done_map;
+    std::unordered_map<std::string, int64_t> _batch_wait_map;
+    std::unordered_map<std::string, int64_t> _block_build_us_map;
+    std::unordered_map<std::string, int64_t> _consensus1_start_map;
+    std::unordered_map<std::string, int64_t> _consensus2_start_map;
+    std::unordered_map<std::string, int64_t> _prepare_start_map;
+    std::unordered_map<std::string, int64_t> _prepare_recv_map;
+    std::unordered_map<std::string, int64_t> _prepare_apply_map;
+    std::unordered_map<std::string, int64_t> _commit_recv_map;
+    std::unordered_map<std::string, int64_t> _prepare_batch_wait_map;
+    std::unordered_map<std::string, int64_t> _prepare_block_build_us_map;
+    std::unordered_map<std::string, int64_t> _commit_batch_wait_map;
+    std::unordered_map<std::string, int64_t> _commit_block_build_us_map;
 
     
 
-    std::map<std::string, std::pair<transaction::SubmitTxResponse*, google::protobuf::Closure*>> _pending_client_rpcs;
+    std::unordered_map<std::string, std::pair<transaction::SubmitTxResponse*, google::protobuf::Closure*>> _pending_client_rpcs;
 
     void register_client_rpc(const std::string& tx_id, transaction::SubmitTxResponse* response, google::protobuf::Closure* done) {
         std::lock_guard<std::mutex> lock(_mutex);
         _pending_client_rpcs[tx_id] = std::make_pair(response, done);
     }
 
-    void reply_client_rpc(const std::string& tx_id, bool success, const std::string& message) {
-        google::protobuf::Closure* done = nullptr;
-        transaction::SubmitTxResponse* response = nullptr;
-        {
-            // WARNING: caller might already hold _mutex! 
-            // In our code, process_block calls this. Let's just blindly use the map without a lock 
-            // IF we assume this is only called from within _mutex locked regions.
-            // Actually, to be safe: process_block grabs unique_lock at the VERY top.
-            // So we MUST NOT grab it here.
-            auto it = _pending_client_rpcs.find(tx_id);
-            if (it != _pending_client_rpcs.end()) {
-                response = it->second.first;
-                done = it->second.second;
-                _pending_client_rpcs.erase(it);
-            }
-        }
-        if (done) {
-            response->set_success(success);
-            response->set_message(message);
-            done->Run();
-        }
-    }
 };
 
 
@@ -718,6 +1169,7 @@ public:
                 SubmitTxResponse* response,
                 google::protobuf::Closure* done) {
         
+        int64_t submit_recv_us = butil::gettimeofday_us();
         // LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
         if (!_fsm->is_leader()) {
             response->set_success(false);
@@ -727,10 +1179,12 @@ public:
             return;
         }
 
-        // record receive timestamp (microseconds)
-        int64_t recv_us = butil::gettimeofday_us();
+        // 保留 client 打入的 start_timestamp_us 来获取包含排队/网络等真实的完整端到端延迟
         Transaction tx = request->tx();
-        tx.set_start_timestamp_us(recv_us);
+        if (!tx.has_start_timestamp_us()) {
+            tx.set_start_timestamp_us(submit_recv_us);
+        }
+        _fsm->record_submit_receive(tx, submit_recv_us);
         // register the RPC
         _fsm->register_client_rpc(tx.tx_id(), response, done);
         
@@ -797,8 +1251,18 @@ public:
                     StoreChunkResponse* response,
                     google::protobuf::Closure* done) {
         brpc::ClosureGuard done_guard(done);
-        _fsm->_node->ec_manager()->store_chunk(request->block_height(), request->chunk_index(), request->chunk_data());
-        response->set_success(true);
+        // This legacy BlockchainService path carries no generation tag. An
+        // untagged (0,0) store may fill an empty slot but can never overwrite a
+        // tagged generation written by the RaftService EC barrier.
+        braft::ECManager* ec = _fsm->_node->ec_manager();
+        const bool accepted = (ec != NULL) &&
+            ec->store_chunk(request->source_shard(), request->block_height(),
+                            request->chunk_index(), /*term=*/0, /*ec_seq=*/0,
+                            request->chunk_data());
+        response->set_success(accepted);
+        if (!accepted) {
+            response->set_message("chunk rejected (untagged store)");
+        }
     }
 
     void GetChunk(google::protobuf::RpcController* controller,
@@ -806,7 +1270,17 @@ public:
                   GetChunkResponse* response,
                   google::protobuf::Closure* done) {
         brpc::ClosureGuard done_guard(done);
-        std::string data = _fsm->_node->ec_manager()->get_chunk(request->block_height(), request->chunk_index());
+        int64_t term = 0;
+        int64_t ec_seq = 0;
+        braft::ECManager* ec = _fsm->_node->ec_manager();
+        std::string data = ec ? ec->get_chunk(request->source_shard(),
+                                              request->block_height(),
+                                              request->chunk_index(),
+                                              &term, &ec_seq) : "";
+        // The BlockchainService message has no generation fields; the tag is
+        // only consumed by ECManager's own recovery path (RaftService).
+        (void)term;
+        (void)ec_seq;
         if (!data.empty()) {
             response->set_success(true);
             response->set_chunk_data(data);
@@ -825,6 +1299,8 @@ private:
 int main(int argc, char* argv[]) {
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
+    google::InitGoogleLogging(argv[0]);
+    FLAGS_logtostderr = true;
     // FLAGS_minloglevel = 0;
     // FLAGS_v = 4;
     // brpc
@@ -898,6 +1374,27 @@ int main(int argc, char* argv[]) {
     }
 
     fsm.init(&node);
+
+    // ======== Shard Recovery: EC-based state reconstruction (NEW -- gated) ========
+    // This is the ONLY new code path in main(). It runs before RunUntilAskedToQuit
+    // so recovery completes before the server accepts client traffic.
+    // When --recover_from_ec=false (the default), this is a no-op.
+    if (FLAGS_recover_from_ec) {
+        LOG(INFO) << "[Shard-Recovery] --recover_from_ec=true, triggering EC recovery...";
+        fsm.recover_shard_from_ec(&node);
+    }
+
+    // [deferred start] The node joins raft only HERE. node.init() above leaves
+    // it in STATE_UNINITIALIZED, which is_active_state() reports as false
+    // (raft.h), and it is not in NodeManager -- so for the whole recovery above
+    // it rejected every inbound raft RPC and could not be elected. Without this
+    // ordering, a node elected leader before its _block_height was known would
+    // build blocks starting at height 1 and rewrite the shard's height space
+    // (and the EC chunk keys, which ARE the height).
+    if (node.start() != 0) {
+        LOG(ERROR) << "Fail to start raft node";
+        return -1;
+    }
 
     // LOG(INFO) << "Blockchain Shard " << FLAGS_group << " started.";
     server.RunUntilAskedToQuit();

@@ -117,6 +117,8 @@ message StoreChunkResponse {
 message GetChunkRequest {
     required int64 block_height = 1;
     required int32 chunk_index = 2;
+    // Shard that PRODUCED the block (see raft.proto GetChunkRequest).
+    optional string source_shard = 3;
 }
 
 message GetChunkResponse {

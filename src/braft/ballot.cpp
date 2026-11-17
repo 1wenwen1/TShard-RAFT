@@ -18,7 +18,7 @@
 
 namespace braft {
 
-Ballot::Ballot() : _quorum(0), _old_quorum(0) {}
+Ballot::Ballot() : _quorum(0), _old_quorum(0), start_time_us(0) {}
 Ballot::~Ballot() {}
 
 int Ballot::init(const Configuration& conf, const Configuration* old_conf) {

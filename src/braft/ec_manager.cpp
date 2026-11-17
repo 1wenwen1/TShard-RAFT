@@ -2,114 +2,197 @@
 #include "braft/node.h"
 #include "braft/raft.pb.h"
 #include "braft/util.h"
-#include "braft/ballot_box.h"
 #include <brpc/channel.h>
 #include <butil/logging.h>
 #include <bthread/bthread.h>
+#include <bthread/unstable.h>
 #include <butil/time.h>
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <memory>
 
 namespace braft {
 
-ECManager::ECManager(int k, int m) : _k(k), _m(m), _coder(new ErasureCoder(k, m)), _node(NULL), _ballot_box(NULL) {}
+DECLARE_int32(raft_rpc_channel_connect_timeout_ms);
+
+// ---- Lock-free EC latency accumulator (hot path: fetch_add only) ----
+
+void ECLatencyStats::record_encode_us(int64_t us) {
+    encode_count.fetch_add(1, std::memory_order_relaxed);
+    encode_total_us.fetch_add(us, std::memory_order_relaxed);
+    int64_t prev = encode_max_us.load(std::memory_order_relaxed);
+    while (us > prev && !encode_max_us.compare_exchange_weak(prev, us,
+            std::memory_order_relaxed, std::memory_order_relaxed)) {}
+}
+
+void ECLatencyStats::record_elapsed_us(int64_t us) {
+    elapsed_count.fetch_add(1, std::memory_order_relaxed);
+    elapsed_total_us.fetch_add(us, std::memory_order_relaxed);
+    int64_t prev = elapsed_max_us.load(std::memory_order_relaxed);
+    while (us > prev && !elapsed_max_us.compare_exchange_weak(prev, us,
+            std::memory_order_relaxed, std::memory_order_relaxed)) {}
+}
+
+void ECLatencyStats::dump_and_reset() {
+    int64_t enc_cnt   = encode_count.exchange(0, std::memory_order_relaxed);
+    int64_t enc_total = encode_total_us.exchange(0, std::memory_order_relaxed);
+    int64_t enc_max   = encode_max_us.exchange(0, std::memory_order_relaxed);
+    int64_t ela_cnt   = elapsed_count.exchange(0, std::memory_order_relaxed);
+    int64_t ela_total = elapsed_total_us.exchange(0, std::memory_order_relaxed);
+    int64_t ela_max   = elapsed_max_us.exchange(0, std::memory_order_relaxed);
+
+    if (enc_cnt == 0 && ela_cnt == 0) return;
+
+    int64_t enc_avg = enc_cnt > 0 ? enc_total / enc_cnt : 0;
+    int64_t ela_avg = ela_cnt > 0 ? ela_total / ela_cnt : 0;
+
+    fprintf(stderr,
+            "[EC-Stats] encode_samples=%" PRId64 " encode_avg_us=%" PRId64 " encode_max_us=%" PRId64 " "
+            "elapsed_samples=%" PRId64 " elapsed_avg_us=%" PRId64 " elapsed_max_us=%" PRId64 "\n",
+            enc_cnt, enc_avg, enc_max,
+            ela_cnt, ela_avg, ela_max);
+    fflush(stderr);
+}
+
+static const int kStatsDumpIntervalSec = 5;
+static std::atomic<bool> g_stats_dump_running{false};
+static ECLatencyStats g_latency_stats;
+
+static void* stats_dump_thread(void* arg) {
+    (void)arg;
+    while (g_stats_dump_running.load(std::memory_order_relaxed)) {
+        bthread_usleep(kStatsDumpIntervalSec * 1000000L);
+        g_latency_stats.dump_and_reset();
+    }
+    return NULL;
+}
+
+void ECManager::start_stats_dump_timer() {
+    bool expected = false;
+    if (!g_stats_dump_running.compare_exchange_strong(expected, true, std::memory_order_relaxed)) {
+        return;
+    }
+    bthread_t tid;
+    if (bthread_start_background(&tid, NULL, stats_dump_thread, NULL) != 0) {
+        g_stats_dump_running.store(false, std::memory_order_relaxed);
+        LOG(ERROR) << "Failed to start EC stats dump bthread";
+    } else {
+        LOG(INFO) << "EC stats dump timer started (interval=" << kStatsDumpIntervalSec << "s, via stderr)";
+    }
+}
+
+// ---- ECManager ----
+
+ECManager::ECManager(int k, int m) : _k(k), _m(m), _coder(new ErasureCoder(k, m)), _node(NULL) {}
 
 ECManager::~ECManager() {
     delete _coder;
 }
 
-void ECManager::init(NodeImpl* node, BallotBox* ballot_box) {
+void ECManager::init(NodeImpl* node) {
     _node = node;
-    _ballot_box = ballot_box;
+    start_stats_dump_timer();
 }
 
-void ECManager::store_chunk(int64_t height, int index, const std::string& data) {
-    std::unique_lock<std::mutex> lock(_chunk_mutex);
-    _chunks_storage[height][index] = data;
-    LOG(INFO) << "Stored chunk " << index << " for height " << height << " size " << data.size();
-}
-
-std::string ECManager::get_chunk(int64_t height, int index) {
-    std::unique_lock<std::mutex> lock(_chunk_mutex);
-    if (_chunks_storage.count(height) && _chunks_storage[height].count(index)) {
-        return _chunks_storage[height][index];
+bool ECManager::store_chunk(const std::string& source_shard, int64_t height, int index,
+                            int64_t term, int64_t ec_seq, const std::string& data) {
+    // [EC-DBG] throttled: confirm what the target node actually receives.
+    static std::atomic<int64_t> _sc_counter{0};
+    int64_t _sc = _sc_counter.fetch_add(1, std::memory_order_relaxed);
+    if (_sc % 50 == 0) {
+        LOG(INFO) << "[EC-DBG] store_chunk shard=" << source_shard
+                  << " height=" << height << " idx=" << index
+                  << " term=" << term << " ec_seq=" << ec_seq
+                  << " size=" << data.size() << " total=" << _sc;
     }
+    std::unique_lock<std::mutex> lock(_chunk_mutex);
+    StoredChunk& slot = _chunks_storage[source_shard][height][index];
+
+    // Empty slot: accept any tag. This is also the path taken by the
+    // BlockchainService EC RPC, whose request carries no tag (0,0); it can fill
+    // an empty slot but can never overwrite a tagged generation.
+    if (slot.data.empty()) {
+        slot.term = term;
+        slot.ec_seq = ec_seq;
+        slot.data = data;
+        return true;
+    }
+
+    if (slot.term > term) {
+        return false;
+    }
+    if (slot.term == term) {
+        if (slot.ec_seq > ec_seq) {
+            return false;
+        }
+        if (slot.ec_seq == ec_seq) {
+            // Idempotent retry of the same attempt: accept only the same bytes.
+            return slot.data == data;
+        }
+    }
+    slot.term = term;
+    slot.ec_seq = ec_seq;
+    slot.data = data;
+    return true;
+}
+
+std::string ECManager::get_chunk(const std::string& source_shard, int64_t height, int index,
+                                 int64_t* term, int64_t* ec_seq) {
+    if (term) *term = 0;
+    if (ec_seq) *ec_seq = 0;
+    std::unique_lock<std::mutex> lock(_chunk_mutex);
+    auto sit = _chunks_storage.find(source_shard);
+    if (sit != _chunks_storage.end()) {
+        auto hit = sit->second.find(height);
+        if (hit != sit->second.end()) {
+            auto iit = hit->second.find(index);
+            if (iit != hit->second.end()) {
+                if (!iit->second.data.empty()) {
+                    if (term) *term = iit->second.term;
+                    if (ec_seq) *ec_seq = iit->second.ec_seq;
+                    return iit->second.data;
+                }
+            }
+        }
+    }
+    // [EC-DBG] recovery probe MISS — distinguish "node has no chunk" from "RPC failed".
+    LOG(INFO) << "[EC-DBG] get_chunk MISS shard=" << source_shard
+              << " height=" << height << " idx=" << index
+              << " heights_held=" << (sit == _chunks_storage.end() ? 0 : (int)sit->second.size());
     return "";
 }
 
-// The main function called in block_producer to encode and distribute data
-bool ECManager::encode_and_distribute(const std::string& data, int64_t block_height, const std::vector<std::pair<PeerId, std::string>>& peers, const std::string& group_id) {
-    std::vector<std::string> chunks;
-    if (_coder->encode(data, chunks)) {
-        LOG(INFO) << "EC Encoded block height " << block_height << " into " << chunks.size() << " chunks";
-        distribute_chunks(data, block_height, chunks, peers, group_id);
-        return true;
-    }
-    return false;
-}
-
-// The real logic of distributing chunks to peers
-void ECManager::distribute_chunks(const std::string& original_data, int64_t height, const std::vector<std::string>& chunks, const std::vector<std::pair<PeerId, std::string>>& peers, const std::string& group_id) {
-    int success_count = 0;
-    for (size_t i = 0; i < chunks.size() && i < peers.size(); ++i) {
-        brpc::Channel channel;
-        if (channel.Init(peers[i].first.addr, NULL) != 0) {
-            LOG(WARNING) << "Fail to init channel to " << peers[i].first;
-            continue;
-        }
-        RaftService_Stub stub(&channel);
-        brpc::Controller cntl;
-        StoreChunkRequest request;
-        request.set_block_height(height);
-        request.set_chunk_index(i);
-        request.set_chunk_data(chunks[i]);
-        request.set_source_shard(group_id);
-        request.set_group_id(peers[i].second);
-        request.set_peer_id(peers[i].first.to_string());
-        
-        StoreChunkResponse response;
-        stub.store_chunk(&cntl, &request, &response, NULL);
-
-        if (!cntl.Failed() && response.success()) {
-            success_count++;
-        } else {
-            LOG(WARNING) << "Failed to store chunk " << i << " to " << peers[i].first << ": " << cntl.ErrorText();
-        }
-    }
-
-    if (success_count >= _k) {
-        LOG(INFO) << "EC Distribution Complete for height " << height << ". ACKs: " << success_count;
-    } else {
-        LOG(WARNING) << "EC Distribution Failed for height " << height << ". ACKs: " << success_count;
-    }
-}
-
-bool ECManager::verify_reconstruction(const std::string& original_data, int64_t height, const std::vector<std::string>& original_chunks, const std::vector<std::pair<PeerId, std::string>>& peers) {
+bool ECManager::verify_reconstruction(const std::string& original_data, int64_t height, const std::string& self_shard, const std::vector<std::string>& original_chunks, const std::vector<std::pair<PeerId, std::string>>& peers) {
     std::vector<std::string> fetched_chunks;
     std::vector<int> fetched_indices;
-    
-    // 1. Fetch chunks via RPC (GetChunk)
+
     for (size_t i = 0; i < peers.size(); ++i) {
         brpc::Channel channel;
-        if (channel.Init(peers[i].first.addr, NULL) != 0) continue;
-        
+        brpc::ChannelOptions ec_opt;
+        ec_opt.connect_timeout_ms = FLAGS_raft_rpc_channel_connect_timeout_ms;
+        ec_opt.timeout_ms = -1;
+        if (channel.Init(peers[i].first.addr, &ec_opt) != 0) continue;
+
         RaftService_Stub stub(&channel);
         brpc::Controller cntl;
         GetChunkRequest request;
         request.set_block_height(height);
         request.set_chunk_index(i);
+        request.set_source_shard(self_shard);
         request.set_group_id(peers[i].second);
         request.set_peer_id(peers[i].first.to_string());
-        
+
         GetChunkResponse response;
         stub.get_chunk(&cntl, &request, &response, NULL);
-        
+
         if (!cntl.Failed() && response.success()) {
             fetched_chunks.push_back(response.chunk_data());
             fetched_indices.push_back(i);
             if (fetched_chunks.size() >= (size_t)_k) break;
         }
     }
-    
-    // 2. Decode and Verify
+
     if (fetched_chunks.size() >= (size_t)_k) {
         std::string decoded_data;
         int chunk_size = (original_data.size() + _k - 1) / _k;
@@ -118,7 +201,7 @@ bool ECManager::verify_reconstruction(const std::string& original_data, int64_t 
         if (_coder->decode(fetched_chunks, fetched_indices, chunk_size, decoded_data)) {
             if (decoded_data.size() >= original_data.size()) {
                 std::string recovered_block = decoded_data.substr(0, original_data.size());
-                
+
                 if (recovered_block == original_data) {
                     LOG(INFO) << "EC Verification Success: Decoded data matches original block for height " << height;
                     return true;
@@ -137,202 +220,451 @@ bool ECManager::verify_reconstruction(const std::string& original_data, int64_t 
     return false;
 }
 
-void ECManager::track_log_entry(int64_t log_index, const std::string& context_id) {
-    std::unique_lock<std::mutex> lock(_task_mutex);
-    if (_pending_tasks_by_id.count(context_id)) {
-        auto task = _pending_tasks_by_id[context_id];
-        _pending_tasks_by_index[log_index] = task;
-    }
-}
+// ======== Synchronous EC barrier (distribution precedes consensus) ========
+//
+// Every chunk of one attempt carries the same (term, ec_seq) tag. Holders keep
+// the largest tag per slot, so an aborted attempt that reused a height, or a
+// late StoreChunk from a deposed leader, can never mix into the generation that
+// actually got committed. Recovery groups by this tag and decodes only the
+// newest group.
 
-int64_t ECManager::allowed_commit_index() {
-    std::unique_lock<std::mutex> lock(_task_mutex);
-    if (_pending_tasks_by_index.empty()) {
-        return std::numeric_limits<int64_t>::max();
-    }
-    
-    for (auto it = _pending_tasks_by_index.begin(); it != _pending_tasks_by_index.end(); ++it) {
-        std::lock_guard<std::mutex> t_lock(it->second->mutex);
-        if (!it->second->finished) {
-            return it->first - 1;
-        }
-    }
-    return std::numeric_limits<int64_t>::max();
-}
+namespace {
 
-// ------ Async Implementation with Streaming ACKs ------
+// Shared by every send bthread of one attempt. The barrier returns as soon as
+// |required_acks| chunks are accepted, so the context must outlive the caller:
+// each in-flight send holds a shared_ptr and the last one frees it. The chunks
+// live here (not on the barrier's stack) for the same reason.
+struct BarrierCtx {
+    std::vector<std::string> chunks;
+    std::atomic<int> acks{0};
+    std::atomic<int> inflight{0};
+};
 
-struct AsyncArgs {
-    ECManager* mgr;
-    std::string data;
+struct ChunkSendArg {
+    std::shared_ptr<BarrierCtx> ctx;
+    PeerId peer;
+    std::string holder_group;
+    std::string source_shard;
     int64_t height;
-    std::vector<std::pair<PeerId, std::string>> peers;
-    std::string group_id;
-    std::string ctx_id;
+    int chunk_index;
+    int64_t term;
+    int64_t ec_seq;
+    int64_t deadline_us;
 };
 
-// Closure to handle async StoreChunk RPCs
-class StoreChunkClosure : public google::protobuf::Closure {
-public:
-    StoreChunkClosure(std::shared_ptr<ECManager::ECTask> task, 
-                      brpc::Controller* cntl, 
-                      StoreChunkResponse* response,
-                      brpc::Channel* channel,
-                      StoreChunkRequest* request,
-                      BallotBox* ballot_box)
-        : _task(task), _cntl(cntl), _response(response), _channel(channel), _request(request), _ballot_box(ballot_box) {}
-
-    void Run() {
-        std::unique_ptr<StoreChunkClosure> self_guard(this);
-        std::unique_ptr<brpc::Controller> cntl_guard(_cntl);
-        std::unique_ptr<StoreChunkResponse> response_guard(_response);
-        std::unique_ptr<brpc::Channel> channel_guard(_channel);
-        std::unique_ptr<StoreChunkRequest> request_guard(_request);
-
-        if (!_cntl->Failed() && _response->success()) {
-             std::lock_guard<std::mutex> lock(_task->mutex);
-             _task->received_acks++;
-             // Mark finished as soon as we hit K acks
-             if (!_task->finished && _task->received_acks >= _task->required_acks) {
-                 _task->finished = true;
-                 LOG(INFO) << "Async EC Task Finished [Ctx: " << _task->context_id 
-                           << "] Early Success with ACKs: " << _task->received_acks;
-                 if (_ballot_box) {
-                     _ballot_box->check_and_commit();
-                 }
-             }
-        } else {
-            if (_cntl->Failed()) {
-                LOG(WARNING) << "Async StoreChunk Failed: " << _cntl->ErrorText();
-            } else {
-                LOG(WARNING) << "Async StoreChunk Application Fail";
-            }
+void* chunk_send_bthread(void* varg) {
+    std::unique_ptr<ChunkSendArg> a((ChunkSendArg*)varg);
+    BarrierCtx* ctx = a->ctx.get();
+    bool ok = false;
+    do {
+        int64_t remaining_ms = (a->deadline_us - butil::gettimeofday_us()) / 1000;
+        if (remaining_ms <= 0) {
+            break;
         }
-    }
-private:
-    std::shared_ptr<ECManager::ECTask> _task;
-    brpc::Controller* _cntl;
-    StoreChunkResponse* _response;
-    brpc::Channel* _channel;
-    StoreChunkRequest* _request;
-    BallotBox* _ballot_box;
-};
+        if (remaining_ms > 0x7fffffffLL) {
+            remaining_ms = 0x7fffffffLL;
+        }
 
-static void* run_distribute_bg(void* arg) {
-    AsyncArgs* a = (AsyncArgs*)arg;
-    a->mgr->internal_distribute_wrapper(a->data, a->height, {}, a->peers, a->group_id, a->ctx_id);
-    delete a;
+        brpc::Channel channel;
+        brpc::ChannelOptions opt;
+        opt.connect_timeout_ms = FLAGS_raft_rpc_channel_connect_timeout_ms;
+        opt.timeout_ms = (int)remaining_ms;
+        if (channel.Init(a->peer.addr, &opt) != 0) {
+            LOG(WARNING) << "[EC] Fail to init channel to " << a->peer;
+            break;
+        }
+
+        RaftService_Stub stub(&channel);
+        brpc::Controller cntl;
+        StoreChunkRequest request;
+        request.set_block_height(a->height);
+        request.set_chunk_index(a->chunk_index);
+        request.set_chunk_data(ctx->chunks[a->chunk_index]);
+        request.set_source_shard(a->source_shard);
+        request.set_group_id(a->holder_group);
+        request.set_peer_id(a->peer.to_string());
+        request.set_term(a->term);
+        request.set_ec_seq(a->ec_seq);
+
+        StoreChunkResponse response;
+        stub.store_chunk(&cntl, &request, &response, NULL);
+
+        if (!cntl.Failed() && response.success()) {
+            ok = true;
+        } else {
+            LOG(WARNING) << "[EC] store_chunk rejected/failed height=" << a->height
+                         << " chunk=" << a->chunk_index << " to " << a->peer
+                         << " err=" << (cntl.Failed() ? cntl.ErrorText()
+                                                      : "holder rejected (stale generation)");
+        }
+    } while (false);
+
+    if (ok) {
+        ctx->acks.fetch_add(1, std::memory_order_relaxed);
+    }
+    ctx->inflight.fetch_sub(1, std::memory_order_relaxed);
     return NULL;
 }
 
-std::string ECManager::encode_and_distribute_async(const std::string& data, int64_t block_height, 
-                                            const std::vector<std::pair<PeerId, std::string>>& peers, 
-                                            const std::string& group_id) {
-    std::string ctx_id = std::to_string(block_height) + "_" + std::to_string(butil::gettimeofday_us());
-    
-    LOG(INFO) << "Starting Async EC Distribution [Task: " << ctx_id 
-              << "] Height: " << block_height 
-              << " DataSize: " << data.size()
-              << " Peers: " << peers.size();
+}  // namespace
 
-    auto task = std::make_shared<ECTask>();
-    task->context_id = ctx_id;
-    task->height = block_height;
-    task->start_time_ms = butil::monotonic_time_ms();
-    task->required_acks = _k;
-    task->received_acks = 0;
-    task->finished = false;
-    
-    {
-        std::unique_lock<std::mutex> lock(_task_mutex);
-        _pending_tasks_by_id[ctx_id] = task;
+bool ECManager::encode_and_distribute_sync(
+        const std::string& data, int64_t block_height,
+        const std::vector<std::pair<PeerId, std::string>>& peers,
+        const std::string& group_id, int64_t term, int64_t ec_seq,
+        int required_acks, int64_t timeout_ms) {
+    const int64_t start_us = butil::gettimeofday_us();
+
+    std::shared_ptr<BarrierCtx> ctx = std::make_shared<BarrierCtx>();
+    if (!_coder->encode(data, ctx->chunks)) {
+        LOG(WARNING) << "[EC] encode failed at height=" << block_height;
+        return false;
+    }
+    g_latency_stats.record_encode_us(butil::gettimeofday_us() - start_us);
+
+    if (required_acks <= 0) {
+        required_acks = _k;
+    }
+    const int targets = std::min((int)ctx->chunks.size(), (int)peers.size());
+    if (targets < required_acks) {
+        LOG(ERROR) << "[EC] not enough holders at height=" << block_height
+                   << ": targets=" << targets << " required=" << required_acks;
+        return false;
     }
 
-    AsyncArgs* args = new AsyncArgs{this, data, block_height, peers, group_id, ctx_id};
-    
-    bthread_t tid;
-    if (bthread_start_background(&tid, NULL, run_distribute_bg, args) != 0) {
-        LOG(ERROR) << "Failed to start bthread for EC distribution [Task: " << ctx_id << "]";
-        delete args;
-        {
-            std::unique_lock<std::mutex> lock(_task_mutex);
-            _pending_tasks_by_id.erase(ctx_id);
+    const int64_t deadline_us = start_us + timeout_ms * 1000;
+    ctx->inflight.store(targets, std::memory_order_relaxed);
+    for (int i = 0; i < targets; ++i) {
+        ChunkSendArg* a = new ChunkSendArg();
+        a->ctx = ctx;
+        a->peer = peers[i].first;
+        a->holder_group = peers[i].second;
+        a->source_shard = group_id;
+        a->height = block_height;
+        a->chunk_index = i;
+        a->term = term;
+        a->ec_seq = ec_seq;
+        a->deadline_us = deadline_us;
+        bthread_t tid;
+        if (bthread_start_background(&tid, NULL, chunk_send_bthread, a) != 0) {
+            chunk_send_bthread(a);   // cannot start a bthread: send inline
         }
-        return ""; 
     }
-    
-    return ctx_id;
+
+    // Threshold semantics: return on the K-th accepted chunk, not on the
+    // slowest holder. Outstanding sends keep running; they are harmless (the
+    // same generation, and a newer attempt uses a larger ec_seq).
+    while (ctx->acks.load(std::memory_order_relaxed) < required_acks &&
+           ctx->inflight.load(std::memory_order_relaxed) > 0) {
+        if (butil::gettimeofday_us() >= deadline_us) {
+            break;
+        }
+        bthread_usleep(200);
+    }
+
+    const int acks = ctx->acks.load(std::memory_order_relaxed);
+    const int64_t elapsed_us = butil::gettimeofday_us() - start_us;
+    g_latency_stats.record_elapsed_us(elapsed_us);
+
+    LOG(INFO) << "[EC-DBG] barrier height=" << block_height
+              << " term=" << term << " ec_seq=" << ec_seq
+              << " acks=" << acks << "/" << targets
+              << " required=" << required_acks
+              << " elapsed_us=" << elapsed_us;
+
+    if (acks < required_acks) {
+        LOG(WARNING) << "[EC] barrier FAILED at height=" << block_height
+                     << ": " << acks << "/" << required_acks
+                     << " ACKs — block will not be proposed";
+        return false;
+    }
+    return true;
 }
 
-void ECManager::internal_distribute_wrapper(const std::string& data, int64_t height, 
-                           const std::vector<std::string>& chunks, 
-                           const std::vector<std::pair<PeerId, std::string>>& peers, 
-                           const std::string& group_id, const std::string& ctx_id) {
-    LOG(INFO) << "Processing Async EC Task [Task: " << ctx_id << "] on background thread.";
-    
-    std::shared_ptr<ECTask> task;
-    {
-        std::unique_lock<std::mutex> lock(_task_mutex);
-        if (_pending_tasks_by_id.count(ctx_id)) {
-            task = _pending_tasks_by_id[ctx_id];
-        }
-    }
-    
-    if (!task) {
-        LOG(ERROR) << "Task " << ctx_id << " not found in internal wrapper";
-        return;
-    }
+// ======== Shard Recovery Implementation ========
 
-    std::vector<std::string> encoded_chunks;
-    if (!_coder->encode(data, encoded_chunks)) {
-        LOG(WARNING) << "EC Encode failed for async task [Task: " << ctx_id << "]";
-        std::lock_guard<std::mutex> t_lock(task->mutex);
-        task->finished = true; 
-        return;
+// ---- Recovery channel cache ------------------------------------------------
+// reconstruct_block() runs once per block (thousands of times per recovery).
+// Creating a brpc::Channel per chunk fetch means a fresh TCP connect every time;
+// caching by peer keeps the connections alive across blocks. brpc::Channel is
+// safe for concurrent use, which the parallel fetch below relies on.
+static std::shared_ptr<brpc::Channel> recovery_channel(const PeerId& peer) {
+    static std::mutex mu;
+    static std::map<std::string, std::shared_ptr<brpc::Channel>> cache;
+    const std::string key = peer.to_string();
+    std::lock_guard<std::mutex> guard(mu);
+    auto it = cache.find(key);
+    if (it != cache.end()) {
+        return it->second;
     }
-
-    LOG(INFO) << "EC Encoding Success [Task: " << ctx_id << "] Chunks: " << encoded_chunks.size() << ". Sending RPCs...";
-    
-    for (size_t i = 0; i < encoded_chunks.size() && i < peers.size(); ++i) {
-        brpc::Channel* channel = new brpc::Channel();
-        if (channel->Init(peers[i].first.addr, NULL) != 0) {
-            LOG(WARNING) << "Fail to init channel to " << peers[i].first;
-            delete channel;
-            continue;
-        }
-
-        RaftService_Stub stub(channel);
-        brpc::Controller* cntl = new brpc::Controller();
-        StoreChunkRequest* request = new StoreChunkRequest();
-        StoreChunkResponse* response = new StoreChunkResponse();
-
-        request->set_block_height(height);
-        request->set_chunk_index(i);
-        request->set_chunk_data(encoded_chunks[i]);
-        request->set_source_shard(group_id);
-        request->set_group_id(peers[i].second);
-        request->set_peer_id(peers[i].first.to_string());
-        
-        StoreChunkClosure* done = new StoreChunkClosure(task, cntl, response, channel, request, _ballot_box);
-        stub.store_chunk(cntl, request, response, done);
+    std::shared_ptr<brpc::Channel> ch(new brpc::Channel());
+    brpc::ChannelOptions opt;
+    opt.connect_timeout_ms = 500;   // short timeout for recovery: 500ms per peer
+    opt.timeout_ms = 2000;          // RPC timeout
+    if (ch->Init(peer.addr, &opt) != 0) {
+        return std::shared_ptr<brpc::Channel>();
     }
+    cache[key] = ch;
+    return ch;
 }
 
-std::string ECManager::encode_and_distribute_async(const butil::IOBuf& data) {
-    std::string s_data = data.to_string();
-    std::string context_id = std::to_string(butil::gettimeofday_us());
-    std::vector<std::pair<PeerId, std::string>> peers;
-    
-    if (_node) {
-        std::vector<PeerId> peer_ids;
-        _node->list_peers(&peer_ids);
-        std::string gid = _node->node_id().group_id;
-        for (const auto& pid : peer_ids) {
-            peers.push_back({pid, gid});
+// One chunk fetch. Runs on its own bthread so the K+M fetches of a single block
+// overlap instead of costing K+M serial round trips.
+struct ChunkFetchArg {
+    const std::string* self_shard;
+    int64_t height;
+    const std::pair<PeerId, std::string>* peer;
+    int chunk_index;
+    bool ok;
+    int64_t term;
+    int64_t ec_seq;
+    std::string data;
+};
+
+static void* chunk_fetch_bthread(void* varg) {
+    ChunkFetchArg* a = (ChunkFetchArg*)varg;
+    a->ok = false;
+    a->term = 0;
+    a->ec_seq = 0;
+    std::shared_ptr<brpc::Channel> ch = recovery_channel(a->peer->first);
+    if (!ch) {
+        return NULL;
+    }
+    RaftService_Stub stub(ch.get());
+    brpc::Controller cntl;
+    GetChunkRequest request;
+    request.set_block_height(a->height);
+    request.set_chunk_index(a->chunk_index);
+    request.set_source_shard(*a->self_shard);
+    request.set_group_id(a->peer->second);
+    request.set_peer_id(a->peer->first.to_string());
+
+    GetChunkResponse response;
+    stub.get_chunk(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && response.success() && !response.chunk_data().empty()) {
+        a->ok = true;
+        a->term = response.term();
+        a->ec_seq = response.ec_seq();
+        a->data = response.chunk_data();
+    } else {
+        // Rare and diagnostically useful -- keep it, unlike the per-chunk success
+        // line which used to emit ~5 log lines per block per node.
+        LOG(WARNING) << "[Shard-Recovery] chunk fetch failed idx=" << a->chunk_index
+                     << " from " << a->peer->first << " for height=" << a->height
+                     << " err=" << (cntl.Failed() ? cntl.ErrorText() : "success=false/empty");
+    }
+    return NULL;
+}
+
+std::string ECManager::reconstruct_block(const std::string& self_shard, int64_t height,
+    const std::vector<std::pair<PeerId, std::string>>& peers) {
+    if (_coder == NULL || _k <= 0 || peers.empty()) {
+        LOG(WARNING) << "[Shard-Recovery] reconstruct_block: invalid params k="
+                     << _k << " peers=" << peers.size();
+        return "";
+    }
+
+    // Chunks are distributed one-per-peer: peers[i] stores chunk i for
+    // i in [0, K+M). Rotating the peer list here would pair peer (start+i)
+    // with chunk i — a mismatch that makes every fetch MISS. Query peers in
+    // their original order so each peer is asked for the chunk it actually holds.
+    std::vector<std::pair<PeerId, std::string>> rotated = peers;
+
+    std::vector<std::string> fetched_chunks;
+    std::vector<int> fetched_indices;
+
+    // Fetch all K+M candidate chunks CONCURRENTLY. Distribution puts chunk i on
+    // peers[i] ONLY, so peers[0..K+M-1] is the complete set of holders -- there is
+    // no second copy further down the list, which is why the old serial loop's
+    // extra passes were dead weight. Serial fetching cost K+M round trips per
+    // block: measured 3.99 ms/block at ~1 ms LAN RTT, i.e. ~11 s for a 2802-block
+    // recovery, and it scales linearly with RTT.
+    const int kpm = _k + _m;
+    const int n_try = std::min((int)rotated.size(), kpm);
+    std::vector<ChunkFetchArg> args(n_try);
+    std::vector<bthread_t> tids;
+    tids.reserve(n_try);
+    for (int i = 0; i < n_try; ++i) {
+        args[i].self_shard = &self_shard;
+        args[i].height = height;
+        args[i].peer = &rotated[i];
+        args[i].chunk_index = i % kpm;
+        args[i].ok = false;
+        args[i].term = 0;
+        args[i].ec_seq = 0;
+        bthread_t tid;
+        if (bthread_start_background(&tid, NULL, chunk_fetch_bthread, &args[i]) == 0) {
+            tids.push_back(tid);
+        } else {
+            chunk_fetch_bthread(&args[i]);   // cannot start a bthread: fetch inline
+        }
+    }
+    for (size_t i = 0; i < tids.size(); ++i) {
+        bthread_join(tids[i], NULL);
+    }
+
+    // Group fetched chunks by generation tag. Holders keep only the newest
+    // generation per slot, so the largest tag present is the attempt that was
+    // committed; anything older is a partially-overwritten aborted attempt or a
+    // late write from a deposed leader. Never fall back to a smaller group:
+    // serving stale fragments as committed data is worse than failing loudly.
+    typedef std::pair<int64_t, int64_t> EcTag;
+    std::map<EcTag, std::vector<std::pair<int, std::string>>> groups;
+    for (int i = 0; i < n_try; ++i) {
+        if (args[i].ok) {
+            groups[EcTag(args[i].term, args[i].ec_seq)].push_back(
+                std::make_pair(args[i].chunk_index, args[i].data));
         }
     }
 
-    return encode_and_distribute_async(s_data, 0, peers, context_id);
+    if (groups.empty()) {
+        LOG(WARNING) << "[Shard-Recovery] reconstruct_block height=" << height
+                     << ": no chunks fetched";
+        return "";
+    }
+    if (groups.size() > 1) {
+        LOG(WARNING) << "[Shard-Recovery] height=" << height << ": "
+                     << groups.size()
+                     << " EC generations present; decoding only the newest tag";
+    }
+    std::map<EcTag, std::vector<std::pair<int, std::string>>>::reverse_iterator newest =
+            groups.rbegin();
+    if (newest->second.size() < (size_t)_k) {
+        LOG(ERROR) << "[Shard-Recovery] reconstruct_block height=" << height
+                   << " newest generation (term=" << newest->first.first
+                   << ", ec_seq=" << newest->first.second << ") has only "
+                   << newest->second.size() << "/" << _k
+                   << " chunks; refusing to fall back to an older generation";
+        return "";
+    }
+    for (size_t i = 0; i < newest->second.size(); ++i) {
+        fetched_indices.push_back(newest->second[i].first);
+        fetched_chunks.push_back(newest->second[i].second);
+    }
+
+    // Decode using the collected chunks
+    std::string decoded_data;
+    int chunk_size = 0;
+    // chunk size is derived from the first fetched chunk
+    if (!fetched_chunks.empty()) {
+        chunk_size = (int)fetched_chunks[0].size();
+    }
+    if (chunk_size == 0) {
+        LOG(ERROR) << "[Shard-Recovery] reconstruct_block: zero chunk size for height=" << height;
+        return "";
+    }
+
+    if (_coder->decode(fetched_chunks, fetched_indices, chunk_size, decoded_data)) {
+        // Throttled to every 100th height: at 40 recovering nodes x ~2800 blocks
+        // this single line used to emit >100k lines per recovery and made the log
+        // fetch the slowest part of the run. Failures below stay unthrottled.
+        if (height % 100 == 0) {
+            LOG(INFO) << "[Shard-Recovery] reconstruct_block height=" << height
+                      << " decoded " << decoded_data.size() << " bytes from "
+                      << fetched_chunks.size() << " chunks";
+        }
+        return decoded_data;
+    }
+
+    LOG(ERROR) << "[Shard-Recovery] reconstruct_block height=" << height
+               << " decode failed with " << fetched_chunks.size() << " chunks";
+    return "";
+}
+
+int64_t ECManager::discover_max_height(const std::string& self_shard,
+    const std::vector<std::pair<PeerId, std::string>>& peers) {
+    if (peers.empty()) {
+        LOG(WARNING) << "[Shard-Recovery] discover_max_height: no peers";
+        return 0;
+    }
+
+    // Use a short-connect-timeout channel for probing
+    brpc::ChannelOptions opt;
+    opt.connect_timeout_ms = 500;
+    opt.timeout_ms = 1000;
+
+    int64_t lo = 0;
+    int64_t hi = 1LL << 30;  // ~1 billion — far beyond any realistic experiment
+
+    LOG(INFO) << "[Shard-Recovery] discover_max_height: binary search [0, " << hi << "] via "
+              << peers.size() << " peers";
+
+    // [EC-DBG] log the ACTUAL first 6 probe targets — compare against the
+    // distribution targets ([EC-DBG] distribute ... targets=) to see whether
+    // recovery probes the same nodes that stored the chunks.
+    {
+        std::string _fp;
+        for (size_t _i = 0; _i < peers.size() && _i < 6; ++_i) {
+            if (!_fp.empty()) _fp += ",";
+            _fp += peers[_i].first.to_string();
+        }
+        LOG(INFO) << "[Shard-Recovery] discover peers=" << peers.size()
+                  << " first6=" << _fp;
+    }
+
+    int probes = 0;
+    const int max_probes = 60;  // safety limit
+
+    // Number of peers and chunk indices to try per probe height.
+    // We try up to K peers each with a different chunk_index so we cover
+    // the case where chunk_index=0 was stored on a peer we aren't probing.
+    const int try_peers = std::min((int)peers.size(), _k + _m);
+
+    while (lo < hi && probes < max_probes) {
+        int64_t mid = (lo + hi + 1) / 2;
+        probes++;
+
+        bool found = false;
+        // Try try_peers different peers, each with a different chunk_index
+        for (int t = 0; t < try_peers && !found; ++t) {
+            size_t pi = t % peers.size();
+            int chunk_index = t % (_k + _m);
+
+            brpc::Channel channel;
+            if (channel.Init(peers[pi].first.addr, &opt) != 0) {
+                continue;  // try next peer
+            }
+
+            RaftService_Stub stub(&channel);
+            brpc::Controller cntl;
+            GetChunkRequest request;
+            request.set_block_height(mid);
+            request.set_chunk_index(chunk_index);
+            request.set_source_shard(self_shard);
+            request.set_group_id(peers[pi].second);
+            request.set_peer_id(peers[pi].first.to_string());
+
+            GetChunkResponse response;
+            stub.get_chunk(&cntl, &request, &response, NULL);
+
+            // [EC-DBG] per-probe result — distinguish RPC failure from "no chunk".
+            if (cntl.Failed()) {
+                LOG(INFO) << "[Shard-Recovery] probe h=" << mid << " t=" << t
+                          << " peer=" << peers[pi].first << " chunk=" << chunk_index
+                          << " RPC_FAIL(" << cntl.ErrorCode() << ") " << cntl.ErrorText();
+            } else {
+                LOG(INFO) << "[Shard-Recovery] probe h=" << mid << " t=" << t
+                          << " peer=" << peers[pi].first << " chunk=" << chunk_index
+                          << " success=" << response.success();
+            }
+
+            if (!cntl.Failed() && response.success()) {
+                found = true;
+            }
+        }
+
+        if (found) {
+            lo = mid;  // chunk exists → heights up to mid are recoverable
+            LOG(INFO) << "[Shard-Recovery] discover_max_height probe h=" << mid << " OK → lo=" << lo;
+        } else {
+            hi = mid - 1;  // chunk missing → max height is lower
+            LOG(INFO) << "[Shard-Recovery] discover_max_height probe h=" << mid << " MISS → hi=" << hi;
+        }
+    }
+
+    LOG(INFO) << "[Shard-Recovery] discover_max_height = " << lo
+              << " (probes=" << probes << ")";
+    return lo;
 }
 
 } // namespace braft

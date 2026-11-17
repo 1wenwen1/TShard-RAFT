@@ -70,8 +70,14 @@ BRPC_VALIDATE_GFLAG(raft_rpc_channel_connect_timeout_ms, brpc::PositiveInteger);
 
 DECLARE_bool(raft_enable_leader_lease);
 
-DEFINE_bool(raft_enable_witness_to_leader, false, 
+DEFINE_bool(raft_enable_witness_to_leader, false,
             "enable witness temporarily to become leader when leader down accidently");
+
+DEFINE_bool(raft_disable_pre_vote, false,
+            "Disable preVote to skip the pre-vote phase and go directly to elect_self "
+            "on election timeout. Reduces leader election latency by 1 RTT at the cost "
+            "of allowing term inflation during network partitions.");
+BRPC_VALIDATE_GFLAG(raft_disable_pre_vote, brpc::PassValidate);
 
 #ifndef UNIT_TEST
 static bvar::Adder<int64_t> g_num_nodes("raft_node_count");
@@ -599,7 +605,7 @@ int NodeImpl::init(const NodeOptions& options) {
         return -1;
     }
 
-    if (_ec_manager) { _ec_manager->init(this, _ballot_box); }
+    if (_ec_manager) { _ec_manager->init(this); }
 
     // snapshot storage init and load
     // NOTE: snapshot maybe discard entries when snapshot saved but not discard entries.
@@ -653,10 +659,48 @@ int NodeImpl::init(const NodeOptions& options) {
         : NULL;
     _replicator_group.init(NodeId(_group_id, _server_id), rg_options);
 
+    LOG(INFO) << "node " << _group_id << ":" << _server_id << " init,"
+              << " term: " << _current_term
+              << " last_log_id: " << _log_manager->last_log_id()
+              << " conf: " << _conf.conf
+              << " old_conf: " << _conf.old_conf;
+
+    // [deferred start] The node is NOT a raft participant yet. _state is still
+    // the constructor's STATE_UNINITIALIZED, and is_active_state() is false for
+    // it (raft.h: "return s < STATE_ERROR", STATE_UNINITIALIZED == 6 >
+    // STATE_ERROR == 5). That single fact is what makes this safe, and the
+    // guards already existed everywhere -- init() only has to stop flipping the
+    // state early:
+    //   - handle_pre_vote_request / handle_request_vote_request /
+    //     handle_append_entries_request / handle_install_snapshot_request all
+    //     return early on !is_active_state(_state), so nothing can reach the
+    //     state machine, and
+    //   - step_down() returns early too, so the election timer is never armed,
+    //     and
+    //   - the node is not in global_node_manager, so NodeManager::get() cannot
+    //     find it to route an inbound raft RPC to.
+    // Everything a caller might need before joining raft -- log/meta storage,
+    // the fsm caller, the ballot box, the EC manager, the snapshot executor and
+    // the replicator group -- is already built above.
+    //
+    // WHY IT MATTERS: the transaction server runs its EC state reconstruction
+    // between init() and start(). That work talks to other nodes over its own
+    // brpc::Channel (ec_manager.cpp recovery_channel) and needs no raft
+    // participation, but if the node were electable while it ran, a node whose
+    // _block_height was not yet known could win the election and build blocks
+    // starting at height 1 -- rewriting the shard's whole height space, and with
+    // it the EC chunk keys (the chunk key IS the block height).
+    return 0;
+}
+
+// [deferred start] Join raft. Everything below used to run at the end of init();
+// splitting it out is what lets a caller operate on a fully constructed but
+// non-participating node. See the comment at the end of init().
+int NodeImpl::start() {
     // set state to follower
     _state = STATE_FOLLOWER;
 
-    LOG(INFO) << "node " << _group_id << ":" << _server_id << " init,"
+    LOG(INFO) << "node " << _group_id << ":" << _server_id << " start,"
               << " term: " << _current_term
               << " last_log_id: " << _log_manager->last_log_id()
               << " conf: " << _conf.conf
@@ -721,6 +765,14 @@ int NodeImpl::execute_applying_tasks(
     return 0;
 }
 
+int64_t NodeImpl::leader_term() {
+    BAIDU_SCOPED_LOCK(_mutex);
+    if (_state != STATE_LEADER) {
+        return -1;
+    }
+    return _current_term;
+}
+
 void NodeImpl::apply(const Task& task) {
     LogEntry* entry = new LogEntry;
     entry->AddRef();
@@ -729,6 +781,7 @@ void NodeImpl::apply(const Task& task) {
     m.entry = entry;
     m.done = task.done;
     m.expected_term = task.expected_term;
+    m.height = task.height;
     if (_apply_queue->execute(m, &bthread::TASK_OPTIONS_INPLACE, NULL) != 0) {
         task.done->status().set_error(EPERM, "Node is down");
         entry->Release();
@@ -1116,7 +1169,11 @@ void NodeImpl::handle_election_timeout() {
                                     _leader_id.to_string().c_str());
     reset_leader_id(empty_id, status);
 
-    return pre_vote(&lck, triggered);
+    if (FLAGS_raft_disable_pre_vote) {
+        elect_self(&lck);
+    } else {
+        return pre_vote(&lck, triggered);
+    }
     // Don't touch any thing of *this ever after
 }
 
@@ -2017,7 +2074,6 @@ friend class NodeImpl;
     NodeImpl* _node;
     size_t _nentries;
     BallotBox* _ballot_box;
-    std::vector<std::string> _ctx_ids;
 };
 
 LeaderStableClosure::LeaderStableClosure(NodeImpl* node,
@@ -2025,22 +2081,12 @@ LeaderStableClosure::LeaderStableClosure(NodeImpl* node,
                                          BallotBox* ballot_box)
     : _node(node), _nentries(entries.size()), _ballot_box(ballot_box)
 {
-    _ctx_ids.reserve(entries.size());
-    for (size_t i = 0; i < entries.size(); ++i) {
-        _ctx_ids.push_back(entries[i]->ec_ctx_id);
-    }
 }
 
 void LeaderStableClosure::Run() {
     if (status().ok()) {
         if (_ballot_box) {
             // ballot_box check quorum ok, will call fsm_caller
-                        // Register EC tasks
-            for (size_t i = 0; i < _nentries; ++i) {
-                if (i < _ctx_ids.size() && !_ctx_ids[i].empty()) {
-                     _node->ec_manager()->track_log_entry(_first_log_index + i, _ctx_ids[i]);
-                }
-            }
             _ballot_box->commit_at(
                     _first_log_index, _first_log_index + _nentries - 1, _node->node_id().peer_id);
         }
@@ -2107,22 +2153,10 @@ void NodeImpl::apply(LogEntryAndClosure tasks[], size_t size) {
         entries.push_back(tasks[i].entry);
         entries.back()->id.term = _current_term;
         entries.back()->type = ENTRY_TYPE_DATA;
-        // Async EC Distribution
-        if (_ec_manager) {
-            std::vector<std::pair<PeerId, std::string>> ec_peers;
-            if (_block_producer && !_block_producer->get_ec_peers().empty()) {
-                ec_peers = _block_producer->get_ec_peers();
-            } else {
-                std::vector<PeerId> pids;
-                _conf.conf.list_peers(&pids);
-                ec_peers.reserve(pids.size());
-                for (const auto& pid : pids) {
-                     ec_peers.push_back(std::make_pair(pid, _group_id));
-                }
-            }
-            std::string s_data = entries.back()->data.to_string();
-            entries.back()->ec_ctx_id = _ec_manager->encode_and_distribute_async(s_data, 0, ec_peers, _group_id);
-        }
+        // EC distribution happens BEFORE this point, in
+        // BlockProducer::produce_block (the synchronous barrier), so an entry
+        // can never enter the Raft log without its chunks having been ACKed by
+        // enough holders.
         _ballot_box->append_pending_task(_conf.conf,
                                          _conf.stable() ? NULL : &_conf.old_conf,
                                          tasks[i].done);
@@ -3797,17 +3831,30 @@ void SnapshotTimer::run() {
 // Instantiate ec_manager for each node, store and get chunk requests through ec_manager
 void NodeImpl::handle_store_chunk_request(brpc::Controller* controller, const braft::StoreChunkRequest* request, braft::StoreChunkResponse* response, google::protobuf::Closure* done) {
     brpc::ClosureGuard done_guard(done);
-    if (_ec_manager) _ec_manager->store_chunk(request->block_height(), request->chunk_index(), request->chunk_data());
-    response->set_success(true);
+    const bool accepted = (_ec_manager != NULL) &&
+        _ec_manager->store_chunk(request->source_shard(), request->block_height(),
+                                 request->chunk_index(), request->term(),
+                                 request->ec_seq(), request->chunk_data());
+    response->set_success(accepted);
+    if (!accepted) {
+        response->set_message("chunk rejected (stale generation or no EC manager)");
+    }
 }
 
 // get chunk stored in ec_manager by block height and chunk index
 void NodeImpl::handle_get_chunk_request(brpc::Controller* controller, const braft::GetChunkRequest* request, braft::GetChunkResponse* response, google::protobuf::Closure* done) {
     brpc::ClosureGuard done_guard(done);
-    std::string data = (_ec_manager ? _ec_manager->get_chunk(request->block_height(), request->chunk_index()) : "");
+    int64_t term = 0;
+    int64_t ec_seq = 0;
+    std::string data = (_ec_manager
+            ? _ec_manager->get_chunk(request->source_shard(), request->block_height(),
+                                     request->chunk_index(), &term, &ec_seq)
+            : "");
     if (!data.empty()) {
         response->set_success(true);
         response->set_chunk_data(data);
+        response->set_term(term);
+        response->set_ec_seq(ec_seq);
     } else {
         response->set_success(false);
         response->set_message("Chunk not found");

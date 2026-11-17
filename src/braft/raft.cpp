@@ -170,6 +170,12 @@ int Node::init(const NodeOptions& options) {
     return _impl->init(options);
 }
 
+// [deferred start] See NodeImpl::start(). init() deliberately leaves the node
+// out of raft; this is what puts it in.
+int Node::start() {
+    return _impl->start();
+}
+
 void Node::shutdown(Closure* done) {
     _impl->shutdown(done);
 }

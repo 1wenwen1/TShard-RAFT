@@ -62,12 +62,6 @@ default_binaries() {
     local bins=("transaction_server" "transaction_client")
     local optional=()
 
-    if [ -n "${RUN_MODELS:-}" ]; then
-        
-        
-        fi
-    else
-    fi
 
     for bin in "${optional[@]}"; do
         [ -x "${ROOT_DIR}/${bin}" ] && bins+=("${bin}")
@@ -101,11 +95,6 @@ for bin in "${bin_names[@]}"; do
     if [ ! -x "${path}" ]; then
         echo "[error] required executable missing or not executable: ${path}" >&2
         exit 1
-    fi
-            exit 1
-        fi
-            exit 1
-        fi
     fi
     binaries+=("${path}")
 done

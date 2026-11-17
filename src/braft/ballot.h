@@ -36,12 +36,14 @@ public:
         std::swap(_quorum, rhs._quorum);
         _old_peers.swap(rhs._old_peers);
         std::swap(_old_quorum, rhs._old_quorum);
+        std::swap(start_time_us, rhs.start_time_us);
     }
 
     int init(const Configuration& conf, const Configuration* old_conf);
     PosHint grant(const PeerId& peer, PosHint hint);
     void grant(const PeerId& peer);
     bool granted() const { return _quorum <= 0 && _old_quorum <= 0; }
+    int64_t start_time_us;  // set by BallotBox::append_pending_task
 private:
     struct UnfoundPeerId {
         UnfoundPeerId(const PeerId& peer_id) : peer_id(peer_id), found(false) {}

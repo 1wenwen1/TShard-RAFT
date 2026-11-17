@@ -99,6 +99,12 @@ message StoreChunkRequest {
     required int32 chunk_index = 2;
     required bytes chunk_data = 3;
     optional string source_shard = 4;
+    // Generation tag of this distribution attempt. The holder keeps, per
+    // (source_shard, block_height, chunk_index), only the chunk with the
+    // largest (term, ec_seq), so an aborted attempt reusing a height or a late
+    // RPC from a deposed leader can never overwrite a newer generation.
+    required int64 term = 5;
+    required int64 ec_seq = 6;
 };
 
 message StoreChunkResponse {
@@ -111,12 +117,19 @@ message GetChunkRequest {
     required string peer_id = 11;
     required int64 block_height = 1;
     required int32 chunk_index = 2;
+    // Shard that PRODUCED the block. Each node stores chunks for every shard
+    // that distributes to it, so this disambiguates same-height chunks.
+    optional string source_shard = 3;
 };
 
 message GetChunkResponse {
     required bool success = 1;
     optional bytes chunk_data = 2;
     optional string message = 3;
+    // Generation tag of the returned chunk. Recovery groups chunks by this tag
+    // and decodes only the newest generation at a height.
+    optional int64 term = 4;
+    optional int64 ec_seq = 5;
 };
 
 message PrepareRequest {

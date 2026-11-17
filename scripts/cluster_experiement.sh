@@ -277,7 +277,6 @@ echo "[cluster] conf push done on $(printf '%s\n' "${!_pushed[@]}" | wc -l) host
 
 # ---- start servers ----
 echo "[cluster] Starting server processes (parallel)..."
-fi
 declare -A listen_ports_by_host start_cmds
 total_procs=0
 for ((s=1; s<=SHARD_NUM; s++)); do
@@ -289,7 +288,6 @@ for ((s=1; s<=SHARD_NUM; s++)); do
         scmd="cd '${WORK_DIR}' && mkdir -p runtime/${shard_name}_node${n} && cd runtime/${shard_name}_node${n} && "
         scmd+="shard_conf=\$(cat ../conf/${shard_name}.conf) && all_conf=\$(cat ../conf/all_conf.txt) && "
         scmd+="LD_LIBRARY_PATH='${WORK_DIR}/libs:/usr/local/lib64' nohup ../../${SERVER_BIN} ${SERVER_EXTRA_ARGS} "
-        fi
         scmd+="-port=${port} -ip='${host}' -group='${shard_name}' "
         scmd+="-conf=\"\${shard_conf}\" -all_conf=\"\${all_conf}\" "
         scmd+="-enable_ec=${ENABLE_EC} -EC_K=${EC_K} -EC_M=${EC_M} "
@@ -319,6 +317,13 @@ for ((s=1; s<=SHARD_NUM; s++)); do
         if [ -n "${BTHREAD_LEADER:-}" ] && [ "$n" -eq "$seed_node" ]; then
             scmd+="-bthread_concurrency=${BTHREAD_LEADER} "
         fi
+        # NOTE: -recover_from_ec is ONLY passed on the fault-inject RESTART (see
+        # the reload_cmd below). It must NOT be passed on this steady-state start:
+        # a node booting with it runs recover_shard_from_ec() before
+        # RunUntilAskedToQuit(), and discover_max_height() blocks ~36s on WAN
+        # (30 probes x 6 peers x 200ms RTT) — the whole 10s steady window elapses
+        # while the target shard is still stuck probing, so it never produces or
+        # EC-distributes a single block and recovery later finds no chunks.
         scmd+="-minloglevel=0 -v=0 </dev/null > server.log 2>&1 &"
         start_cmds[$host]="${start_cmds[$host]:-}${scmd}"$'\n'
         total_procs=$((total_procs + 1))
@@ -375,17 +380,528 @@ LD_LIBRARY_PATH="${LOCAL_WORK_DIR}/libs" nohup ./transaction_client \
 
 CLIENT_PID=$!
 echo "[client] PID=${CLIENT_PID}, duration=${DURATION_SEC}s"
+
+# ==================== Fault Injection: Leader Crash ====================
+# Gated entirely by env vars. Does NOT affect normal experiments.
+# To trigger: set FAULT_INJECT_LEADER_CRASH=true before calling run_one_model.
+#
+# Timeline (controlled via env vars):
+#   t=0:             client warmup ends, MEASURE begins
+#   t=TRIGGER_SEC:   iptables DROP leader port → leader isolated
+#   t=TRIGGER+SILENCE: iptables RESTORE → old leader rejoins as follower
+#   t=DURATION_SEC:  experiment ends
+#
+# WAIT-FOR-MEASURE: the main loop pauses until the client prints
+# [WARMUP DONE] so that the loop counter `i` == client [MEASURE t=N].
+if [ "${FAULT_INJECT_LEADER_CRASH:-false}" = "true" ]; then
+    echo "[fault-inject] Waiting for client warmup to finish..."
+    _fi_waited=0
+    while ! grep -q "WARMUP DONE" "${LOCAL_WORK_DIR}/runtime/client_test.log" 2>/dev/null; do
+        sleep 1
+        _fi_waited=$((_fi_waited + 1))
+        if [ "${_fi_waited}" -ge 120 ]; then
+            echo "[fault-inject] WARNING: WARMUP_DONE not seen after 120s, proceeding anyway"
+            break
+        fi
+    done
+    echo "[fault-inject] Warmup done. Main loop start aligned with MEASURE t=0."
+fi
+#   t=TRIGGER_SEC:   iptables DROP INPUT+OUTPUT leader port → leader fully isolated
+#   t=TRIGGER+15s:   iptables RESTORE INPUT+OUTPUT → old leader rejoins as follower
+#   t=DURATION_SEC:  experiment ends
+#
+# The leader is identified as seed_node = (shard-1) % NODE_PER_SHARD,
+# the same node that won the initial election via short timeout.
+# Crashes all shards listed in FAULT_INJECT_SHARDS (comma-separated, default "1").
+# If FAULT_INJECT_SHARDS is a single positive integer N, it expands to shards 1..N.
+# Each shard's leader gets its own iptables INPUT+OUTPUT DROP on its port.
+if [ "${FAULT_INJECT_LEADER_CRASH:-false}" = "true" ]; then
+    _fi_raw="${FAULT_INJECT_SHARDS:-${FAULT_INJECT_SHARD:-1}}"
+    _fi_trigger="${FAULT_INJECT_TRIGGER_SEC:-10}"
+    _fi_silence="${FAULT_INJECT_SILENCE_SEC:-15}"
+
+    # Expand: a single positive integer N means shards 1..N; a comma list is
+    # taken literally (e.g. "1,3,5" or "1..5").
+    _fi_shards_csv=""
+    echo "[fault-inject] DEBUG _fi_raw=[${_fi_raw}]" >&2
+    if [[ "${_fi_raw}" =~ ^[1-9][0-9]*$ ]]; then
+        for ((_fi_s=1; _fi_s<=_fi_raw; _fi_s++)); do
+            _fi_shards_csv="${_fi_shards_csv:+${_fi_shards_csv},}${_fi_s}"
+        done
+        echo "[fault-inject] DEBUG expanded to [_fi_shards_csv=${_fi_shards_csv}]" >&2
+    else
+        _fi_shards_csv="${_fi_raw}"
+        echo "[fault-inject] DEBUG literal list [_fi_shards_csv=${_fi_shards_csv}]" >&2
+    fi
+
+    # Parse into arrays of (host, port, shard).
+    _fi_hosts=()
+    _fi_ports=()
+    _fi_shard_labels=()
+    IFS=',' read -ra _fi_shard_arr <<< "${_fi_shards_csv}"
+    echo "[fault-inject] DEBUG parsed ${#_fi_shard_arr[@]} shard(s): [${_fi_shard_arr[*]}]" >&2
+    for _fi_s in "${_fi_shard_arr[@]}"; do
+        _fi_s=$(printf '%s' "${_fi_s}" | xargs)       # trim
+        [ -z "${_fi_s}" ] && continue
+        _fi_n=$(( (_fi_s - 1) % NODE_PER_SHARD ))
+        _fi_hosts+=("$(peer_host "$_fi_s" "$_fi_n")")
+        _fi_ports+=("$(peer_port "$_fi_s" "$_fi_n")")
+        _fi_shard_labels+=("Shard${_fi_s}")
+    done
+
+    echo "[fault-inject] =========================================="
+    echo "[fault-inject] Leader Crash experiment: ${_fi_shard_labels[*]}"
+    echo "[fault-inject]   trigger after : ${_fi_trigger}s"
+    echo "[fault-inject]   silence period: ${_fi_silence}s"
+    for _fi_idx in "${!_fi_shard_labels[@]}"; do
+        echo "[fault-inject]   ${_fi_shard_labels[_fi_idx]}: ${_fi_hosts[_fi_idx]}:${_fi_ports[_fi_idx]}"
+    done
+    echo "[fault-inject] =========================================="
+
+    # Clean up stale iptables rules from previous runs — fire-and-forget
+    # with a per-ssh timeout so an unreachable host never blocks the loop.
+    # IMPORTANT: save PIDs and kill ONLY those — %1 is the CLIENT process!
+    _fi_cleanup_pids=()
+    for _fi_idx in "${!_fi_shard_labels[@]}"; do
+        _fi_h="${_fi_hosts[_fi_idx]}"
+        _fi_p="${_fi_ports[_fi_idx]}"
+        timeout --foreground 10 ssh -n \
+            -i "${KEY_FILE}" \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=3 \
+            -o ServerAliveInterval=3 \
+            -o ServerAliveCountMax=1 \
+            "${REMOTE_USER}@${_fi_h}" \
+            "iptables -D INPUT -p tcp --dport ${_fi_p} -j DROP 2>/dev/null || true; \
+             iptables -D OUTPUT -p tcp --sport ${_fi_p} -j DROP 2>/dev/null || true" 2>/dev/null &
+        _fi_cleanup_pids+=($!)
+    done
+    # Brief bounded wait; kill stragglers after 5s.
+    sleep 5
+    for _pid in "${_fi_cleanup_pids[@]}"; do
+        kill "${_pid}" 2>/dev/null || true
+    done
+
+    # Track whether inject/restore have fired (set inside the main loop).
+    _fi_dropped=0
+    _fi_restored=0
+    # Initialise fault-events file for append_csv.py --per-second phase annotation.
+    :> "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+fi
+
+# ==================== Fault Injection: Shard Recovery ====================
+# Gated by FAULT_INJECT_SHARD_RECOVERY=true. Does NOT affect normal experiments.
+# Mutually exclusive with FAULT_INJECT_LEADER_CRASH.
+#
+# Timeline:
+#   t=0:              client warmup ends, MEASURE begins
+#   t=TRIGGER_SEC:    iptables DROP all target-shard ports + kill -9 processes + rm -rf data
+#   t=TRIGGER+SILENCE: restart target-shard with -recover_from_ec=true
+#   t=TRIGGER+SILENCE+10: iptables RESTORE
+#   t=DURATION_SEC:   experiment ends
+if [ "${FAULT_INJECT_SHARD_RECOVERY:-false}" = "true" ]; then
+    echo "[fault-inject] Waiting for client warmup to finish..."
+    _sr_waited=0
+    while ! grep -q "WARMUP DONE" "${LOCAL_WORK_DIR}/runtime/client_test.log" 2>/dev/null; do
+        sleep 1
+        _sr_waited=$((_sr_waited + 1))
+        if [ "${_sr_waited}" -ge 120 ]; then
+            echo "[fault-inject] WARNING: WARMUP_DONE not seen after 120s, proceeding anyway"
+            break
+        fi
+    done
+    echo "[fault-inject] Warmup done. Main loop aligned with MEASURE t=0."
+
+    _sr_raw="${FAULT_INJECT_SHARDS:-1}"
+    _sr_trigger="${FAULT_INJECT_TRIGGER_SEC:-10}"
+    _sr_silence="${FAULT_INJECT_SILENCE_SEC:-25}"
+    _sr_wipe_data="${FAULT_INJECT_WIPE_DATA:-true}"
+
+    # Expand shard list
+    _sr_shards_csv=""
+    if [[ "${_sr_raw}" =~ ^[1-9][0-9]*$ ]]; then
+        for ((_s=1; _s<=_sr_raw; _s++)); do
+            _sr_shards_csv="${_sr_shards_csv:+${_sr_shards_csv},}${_s}"
+        done
+    else
+        _sr_shards_csv="${_sr_raw}"
+    fi
+
+    IFS=',' read -ra _sr_shards <<< "${_sr_shards_csv}"
+    _sr_all_hosts=()
+    _sr_all_ports=()
+    _sr_all_shards=()
+    _sr_all_nodes=()
+
+    for _s in "${_sr_shards[@]}"; do
+        _s=$(printf '%s' "${_s}" | xargs)
+        [ -z "${_s}" ] && continue
+        for ((_n=0; _n<NODE_PER_SHARD; _n++)); do
+            _sr_all_hosts+=("$(peer_host "$_s" "$_n")")
+            _sr_all_ports+=("$(peer_port "$_s" "$_n")")
+            _sr_all_shards+=("Shard${_s}")
+            _sr_all_nodes+=("${_n}")
+        done
+    done
+
+    echo "[fault-inject] =========================================="
+    echo "[fault-inject] Shard Recovery experiment: target shards [${_sr_shards[*]}]"
+    echo "[fault-inject]   trigger after : ${_sr_trigger}s"
+    echo "[fault-inject]   silence period: ${_sr_silence}s"
+    echo "[fault-inject]   wipe data     : ${_sr_wipe_data}"
+    echo "[fault-inject]   total targets : ${#_sr_all_hosts[@]} processes"
+    echo "[fault-inject] =========================================="
+
+    # Clean up stale iptables rules from previous runs
+    # IMPORTANT: save PIDs and kill ONLY those — %1 is the CLIENT process!
+    _sr_cleanup_pids=()
+    for _i in "${!_sr_all_hosts[@]}"; do
+        _h="${_sr_all_hosts[_i]}"
+        _p="${_sr_all_ports[_i]}"
+        timeout --foreground 10 ssh -n \
+            -i "${KEY_FILE}" \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=3 \
+            -o ServerAliveInterval=3 \
+            -o ServerAliveCountMax=1 \
+            "${REMOTE_USER}@${_h}" \
+            "iptables -D INPUT -p tcp --dport ${_p} -j DROP 2>/dev/null || true; \
+             iptables -D OUTPUT -p tcp --sport ${_p} -j DROP 2>/dev/null || true" 2>/dev/null &
+        _sr_cleanup_pids+=($!)
+    done
+    sleep 5
+    for _pid in "${_sr_cleanup_pids[@]}"; do
+        kill "${_pid}" 2>/dev/null || true
+    done
+    # Regression check: ensure the CLIENT survived cleanup (kill %N bug fix).
+    # fault_debug.log is the single diagnostic sink; _fd() is defined just below,
+    # so write directly here (client PID check runs before the main loop).
+    if kill -0 "${CLIENT_PID}" 2>/dev/null; then
+        echo "[$(date '+%H:%M:%S.%3N')] client ALIVE pid=${CLIENT_PID} after iptables cleanup" >> "${LOCAL_WORK_DIR}/runtime/fault_debug.log"
+    else
+        echo "[$(date '+%H:%M:%S.%3N')] client DEAD pid=${CLIENT_PID} after iptables cleanup — REGRESSION?" >> "${LOCAL_WORK_DIR}/runtime/fault_debug.log"
+    fi
+
+    _sr_dropped=0
+    _sr_restarted=0
+    _sr_restored=0
+
+    # Phase timing. Default (original): RESTART at trigger+silence, then RESTORE
+    # 15s later — recovery runs while Shard1 OUTPUT is still iptables-DROPPED, so
+    # GetChunk RPCs can't egress (discover_max_height=0, starting fresh).
+    # FAULT_INJECT_RESTORE_BEFORE_RESTART=true (set only by run_shard_recovery.sh):
+    #   RESTORE first (unblock), then RESTART 2s later → recovery runs on open net.
+    _sr_restart_at=$((_sr_trigger + _sr_silence))
+    _sr_restore_at=$((_sr_trigger + _sr_silence + 15))
+    if [ "${FAULT_INJECT_RESTORE_BEFORE_RESTART:-false}" = "true" ]; then
+        _sr_restore_at=$((_sr_trigger + _sr_silence))
+        _sr_restart_at=$((_sr_trigger + _sr_silence + 2))
+    fi
+
+    :> "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+fi
+
+# ==================== Fault-inject diagnostics ====================
+# Every SSH in the fault-inject phases logs host + rc + elapsed_ms to
+# fault_debug.log. A hang is pin-pointable: the host MISSING its DONE line
+# is the culprit. _wait_pids adds a bounded wait so a dead SSH can never
+# wedge the whole run — stragglers are dumped with their cmdline.
+_FD_LOG="${LOCAL_WORK_DIR}/runtime/fault_debug.log"
+_fd() { echo "[$(date '+%H:%M:%S.%3N')] $*" >> "${_FD_LOG}"; }
+
+# _wait_pids <label> <pid>... — wait ≤30s for all PIDs; report stragglers.
+_wait_pids() {
+    local label=$1; shift
+    local deadline=$(( SECONDS + 30 ))
+    local alive=0 p
+    while [ "${SECONDS}" -lt "${deadline}" ]; do
+        alive=0
+        for p in "$@"; do
+            if kill -0 "${p}" 2>/dev/null; then alive=1; fi
+        done
+        if [ "${alive}" -eq 0 ]; then
+            _fd "${label}: all $# subshells done (waited $((30 - (deadline - SECONDS)))s)"
+            return 0
+        fi
+        sleep 1
+    done
+    _fd "${label}: HANG — $# subshells still running after 30s:"
+    for p in "$@"; do
+        if kill -0 "${p}" 2>/dev/null; then
+            _fd "  ${label} HANG pid=${p} cmd=$(ps -o args= -p "${p}" 2>/dev/null | tr '\n' ' ' | head -c 250)"
+        fi
+    done
+}
+
 for ((i=1; i<=DURATION_SEC; i++)); do
+    # ---- fault injection: Leader Crash (synced to MEASURE second count) ----
+    if [ "${FAULT_INJECT_LEADER_CRASH:-false}" = "true" ]; then
+        if [ "${_fi_dropped}" -eq 0 ] && [ "$i" -ge "${_fi_trigger}" ]; then
+            _fi_dropped=1
+            for _fi_idx in "${!_fi_shard_labels[@]}"; do
+                _fi_h="${_fi_hosts[_fi_idx]}"
+                _fi_p="${_fi_ports[_fi_idx]}"
+                _fi_s="${_fi_shard_labels[_fi_idx]}"
+                echo "[fault-inject] $(date '+%H:%M:%S') DROPPING ${_fi_s} ${_fi_h}:${_fi_p} (MEASURE t=${i}s)"
+                echo "DROP ${i}" >> "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+                ssh -n -i "${KEY_FILE}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+                    "${REMOTE_USER}@${_fi_h}" \
+                    "iptables -A INPUT -p tcp --dport ${_fi_p} -j DROP && \
+                     iptables -A OUTPUT -p tcp --sport ${_fi_p} -j DROP" &
+            done
+        fi
+        if [ "${_fi_restored}" -eq 0 ] && [ "${_fi_dropped}" -eq 1 ] \
+           && [ "$i" -ge "$((_fi_trigger + _fi_silence))" ]; then
+            _fi_restored=1
+            for _fi_idx in "${!_fi_shard_labels[@]}"; do
+                _fi_h="${_fi_hosts[_fi_idx]}"
+                _fi_p="${_fi_ports[_fi_idx]}"
+                _fi_s="${_fi_shard_labels[_fi_idx]}"
+                echo "[fault-inject] $(date '+%H:%M:%S') RESTORING ${_fi_s} ${_fi_h}:${_fi_p} (MEASURE t=${i}s)"
+                echo "RESTORE ${i}" >> "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+                ssh -n -i "${KEY_FILE}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+                    "${REMOTE_USER}@${_fi_h}" \
+                    "iptables -D INPUT -p tcp --dport ${_fi_p} -j DROP 2>/dev/null || true; \
+                     iptables -D OUTPUT -p tcp --sport ${_fi_p} -j DROP 2>/dev/null || true" &
+            done
+        fi
+    fi
+
+    # ---- fault injection: Shard Recovery (synced to MEASURE second count) ----
+    if [ "${FAULT_INJECT_SHARD_RECOVERY:-false}" = "true" ]; then
+        # DROP phase: kill ALL target-shard processes + wipe data
+        if [ "$_sr_dropped" -eq 0 ] && [ "$i" -ge "$_sr_trigger" ]; then
+            _sr_dropped=1
+            echo "[fault-inject] $(date '+%H:%M:%S') SHARD RECOVERY DROP + KILL (MEASURE t=${i}s)"
+            echo "DROP ${i}" >> "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+            _fd "DROP start: ${#_sr_all_hosts[@]} targets, trigger=${_sr_trigger}s silence=${_sr_silence}s wipe=${_sr_wipe_data}"
+            _drop_pids=()
+            for _j in "${!_sr_all_hosts[@]}"; do
+                _h="${_sr_all_hosts[_j]}"
+                _p="${_sr_all_ports[_j]}"
+                _sh="${_sr_all_shards[_j]}"
+                _nn="${_sr_all_nodes[_j]}"
+                (
+                    _t0=$(date +%s%3N)
+                    # Combine all 3 ops into ONE SSH call to minimise hang surface.
+                    # timeout --foreground kills the whole process tree.
+                    _sr_wipe_cmd=""
+                    if [ "${_sr_wipe_data}" = "true" ]; then
+                        _sr_wipe_cmd="rm -rf '${WORK_DIR}/runtime/${_sh}_node${_nn}/data'; "
+                    fi
+                    timeout --foreground 15 ssh -n \
+                        -i "${KEY_FILE}" \
+                        -o StrictHostKeyChecking=no \
+                        -o UserKnownHostsFile=/dev/null \
+                        -o ConnectTimeout=5 \
+                        -o ServerAliveInterval=3 \
+                        -o ServerAliveCountMax=2 \
+                        "${REMOTE_USER}@${_h}" \
+                        "iptables -A INPUT -p tcp --dport ${_p} -j DROP 2>/dev/null; \
+                         iptables -A OUTPUT -p tcp --sport ${_p} -j DROP 2>/dev/null; \
+                         pkill -9 -f \"transaction_server.*-group=${_sh} \" 2>/dev/null; \
+                         ${_sr_wipe_cmd} \
+                         echo ok" 2>/dev/null
+                    _rc=$?
+                    _t1=$(date +%s%3N)
+                    if [ "${_rc}" -eq 124 ]; then
+                        _fd "DROP TIMEOUT host=${_h} shard=${_sh} node=${_nn} elapsed=$((_t1-_t0))ms"
+                    elif [ "${_rc}" -ne 0 ]; then
+                        _fd "DROP FAIL host=${_h} shard=${_sh} node=${_nn} rc=${_rc} elapsed=$((_t1-_t0))ms"
+                    else
+                        _fd "DROP OK host=${_h} shard=${_sh} node=${_nn} elapsed=$((_t1-_t0))ms"
+                    fi
+                ) &
+                _drop_pids+=($!)
+            done
+            _wait_pids "DROP" "${_drop_pids[@]}"
+            echo "[fault-inject] $(date '+%H:%M:%S') All target shard processes killed and data wiped"
+        fi
+
+        # RESTART phase: restart with -recover_from_ec=true.
+        # Default: fires at trigger+silence (original behavior).
+        # With FAULT_INJECT_RESTORE_BEFORE_RESTART=true: fires only AFTER iptables
+        # RESTORE has unblocked the shard, so recovery GetChunk RPCs can egress.
+        if [ "$_sr_restarted" -eq 0 ] && [ "$_sr_dropped" -eq 1 ] \
+           && [ "$i" -ge "$_sr_restart_at" ] \
+           && { [ "${FAULT_INJECT_RESTORE_BEFORE_RESTART:-false}" != "true" ] || [ "$_sr_restored" -eq 1 ]; }; then
+            _sr_restarted=1
+            echo "[fault-inject] $(date '+%H:%M:%S') SHARD RECOVERY RESTART with -recover_from_ec=true (MEASURE t=${i}s)"
+            _fd "RESTART start: ${#_sr_all_hosts[@]} targets"
+            _restart_pids=()
+            for _j in "${!_sr_all_hosts[@]}"; do
+                _h="${_sr_all_hosts[_j]}"
+                _p="${_sr_all_ports[_j]}"
+                _sh="${_sr_all_shards[_j]}"
+                _nn="${_sr_all_nodes[_j]}"
+                _s_num="${_sh#Shard}"
+                seed_node=$(( (_s_num - 1) % NODE_PER_SHARD ))
+                if [ "$_nn" -eq "$seed_node" ]; then node_election_ms="${ELECTION_SEED_MS:-10000}"; else node_election_ms="${ELECTION_TIMEOUT_MS:-5000}"; fi
+                (
+                    _t0=$(date +%s%3N)
+                    reload_cmd="cd '${WORK_DIR}' && mkdir -p runtime/${_sh}_node${_nn} && cd runtime/${_sh}_node${_nn} && "
+                    reload_cmd+="shard_conf=\$(cat ../conf/${_sh}.conf) && all_conf=\$(cat ../conf/all_conf.txt) && "
+                    reload_cmd+="LD_LIBRARY_PATH='${WORK_DIR}/libs:/usr/local/lib64' nohup ../../${SERVER_BIN} ${SERVER_EXTRA_ARGS} "
+                    reload_cmd+="-port=${_p} -ip='${_h}' -group='${_sh}' "
+                    reload_cmd+="-conf=\"\${shard_conf}\" -all_conf=\"\${all_conf}\" "
+                    reload_cmd+="-enable_ec=${ENABLE_EC} -EC_K=${EC_K} -EC_M=${EC_M} "
+                    reload_cmd+="-block_interval=${BLOCK_INT} -max_items_per_block=${MAX_ITEMS} "
+                    reload_cmd+="-data_path=./data -initial_account_num=${ACCOUNT_NUM} "
+                    reload_cmd+="-election_timeout_ms=${node_election_ms} -raft_rpc_channel_connect_timeout_ms=1000 "
+                    reload_cmd+="-recover_from_ec=true "   # ← THE KEY FLAG
+                    reload_cmd+="-minloglevel=0 -v=0 </dev/null >> server.log 2>&1 &"
+                    timeout --foreground 15 ssh -n \
+                        -i "${KEY_FILE}" \
+                        -o StrictHostKeyChecking=no \
+                        -o UserKnownHostsFile=/dev/null \
+                        -o ConnectTimeout=8 \
+                        -o ServerAliveInterval=3 \
+                        -o ServerAliveCountMax=2 \
+                        "${REMOTE_USER}@${_h}" "${reload_cmd}" 2>/dev/null
+                    _rc=$?
+                    _t1=$(date +%s%3N)
+                    if [ "${_rc}" -eq 124 ]; then
+                        _fd "RESTART TIMEOUT host=${_h} shard=${_sh} node=${_nn} elapsed=$((_t1-_t0))ms"
+                    elif [ "${_rc}" -ne 0 ]; then
+                        _fd "RESTART FAIL host=${_h} shard=${_sh} node=${_nn} rc=${_rc} elapsed=$((_t1-_t0))ms"
+                    else
+                        _fd "RESTART OK host=${_h} shard=${_sh} node=${_nn} elapsed=$((_t1-_t0))ms"
+                    fi
+                ) &
+                _restart_pids+=($!)
+            done
+            _wait_pids "RESTART" "${_restart_pids[@]}"
+            echo "[fault-inject] $(date '+%H:%M:%S') Recovery servers launched. EC reconstruction will run during blackout."
+        fi
+
+        # RESTORE phase: iptables RESTORE.
+        # Default: fires 15s after RESTART (original behavior).
+        # With FAULT_INJECT_RESTORE_BEFORE_RESTART=true: fires BEFORE RESTART (at
+        # trigger+silence), unblocking the shard first — its processes are already
+        # dead, so this is harmless and lets the following restart recover over a
+        # working network.
+        if [ "$_sr_restored" -eq 0 ] && [ "$_sr_dropped" -eq 1 ] \
+           && [ "$i" -ge "$_sr_restore_at" ] \
+           && { [ "${FAULT_INJECT_RESTORE_BEFORE_RESTART:-false}" = "true" ] || [ "$_sr_restarted" -eq 1 ]; }; then
+            _sr_restored=1
+            echo "[fault-inject] $(date '+%H:%M:%S') SHARD RECOVERY RESTORE iptables (MEASURE t=${i}s)"
+            echo "RESTORE ${i}" >> "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+            _fd "RESTORE start: ${#_sr_all_hosts[@]} targets"
+            _restore_pids=()
+            for _j in "${!_sr_all_hosts[@]}"; do
+                _h="${_sr_all_hosts[_j]}"
+                _p="${_sr_all_ports[_j]}"
+                (
+                    _t0=$(date +%s%3N)
+                    timeout --foreground 15 ssh -n \
+                        -i "${KEY_FILE}" \
+                        -o StrictHostKeyChecking=no \
+                        -o UserKnownHostsFile=/dev/null \
+                        -o ConnectTimeout=5 \
+                        -o ServerAliveInterval=3 \
+                        -o ServerAliveCountMax=2 \
+                        "${REMOTE_USER}@${_h}" \
+                        "iptables -D INPUT -p tcp --dport ${_p} -j DROP 2>/dev/null || true; \
+                         iptables -D OUTPUT -p tcp --sport ${_p} -j DROP 2>/dev/null || true" 2>/dev/null
+                    _rc=$?
+                    _t1=$(date +%s%3N)
+                    _fd "RESTORE rc=${_rc} host=${_h} elapsed=$((_t1-_t0))ms"
+                ) &
+                _restore_pids+=($!)
+            done
+            _wait_pids "RESTORE" "${_restore_pids[@]}"
+            echo "[fault-inject] $(date '+%H:%M:%S') Network restored, nodes rejoin Raft."
+        fi
+    fi
+
     printf "running: [%d / %d s]\r" "$i" "$DURATION_SEC"
+    # Diagnose client death mid-measurement (log once). If the client died
+    # without us sending SIGTERM, this is the smoking gun for "only N MEASURE rows".
+    if [ "${_client_alive_logged:-0}" -eq 0 ] && ! kill -0 "${CLIENT_PID}" 2>/dev/null; then
+        _client_alive_logged=1
+        _fd "client DEAD mid-measurement at i=${i} pid=${CLIENT_PID}"
+    fi
     sleep 1
 done
 printf "\n[client] Stopping client and collecting final report...\n"
 kill -15 "$CLIENT_PID" 2>/dev/null || true
 sleep 3
 
+# Emergency iptables cleanup at exit (best-effort, no strict vars).
+_fi_cleanup_iptables() {
+    if [ "${FAULT_INJECT_LEADER_CRASH:-false}" = "true" ]; then
+        # Re-derive shard list identically to the inject block above.
+        set +u
+        local _raw="${FAULT_INJECT_SHARDS:-${FAULT_INJECT_SHARD:-1}}"
+        local _list=""
+        if [[ "${_raw}" =~ ^[1-9][0-9]*$ ]]; then
+            for ((_s=1; _s<=_raw; _s++)); do
+                _list="${_list:+${_list},}${_s}"
+            done
+        else
+            _list="${_raw}"
+        fi
+        IFS=',' read -ra _arr <<< "${_list}"
+        for _s in "${_arr[@]}"; do
+            _s=$(printf '%s' "${_s}" | xargs)
+            [ -z "${_s}" ] && continue
+            local _n=$(( (_s - 1) % NODE_PER_SHARD ))
+            local _h="$(peer_host "$_s" "$_n" 2>/dev/null || true)"
+            local _p="$(peer_port "$_s" "$_n" 2>/dev/null || true)"
+            [ -z "${_h}" ] || [ -z "${_p}" ] && continue
+            timeout --foreground 10 ssh -n \
+                -i "${KEY_FILE:-${ROOT_DIR}/TShard.pem}" \
+                -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 \
+                -o ServerAliveInterval=3 -o ServerAliveCountMax=1 \
+                "${REMOTE_USER:-root}@${_h}" \
+                "iptables -D INPUT -p tcp --dport ${_p} -j DROP 2>/dev/null || true; \
+                 iptables -D OUTPUT -p tcp --sport ${_p} -j DROP 2>/dev/null || true" 2>/dev/null &
+        done
+        sleep 2
+        set -u
+    fi
+
+    if [ "${FAULT_INJECT_SHARD_RECOVERY:-false}" = "true" ]; then
+        set +u
+        local _sr_raw_c="${FAULT_INJECT_SHARDS:-1}"
+        local _sr_csv_c=""
+        if [[ "${_sr_raw_c}" =~ ^[1-9][0-9]*$ ]]; then
+            for ((_sc=1; _sc<=_sr_raw_c; _sc++)); do
+                _sr_csv_c="${_sr_csv_c:+${_sr_csv_c},}${_sc}"
+            done
+        else
+            _sr_csv_c="${_sr_raw_c}"
+        fi
+        IFS=',' read -ra _sr_shards_c <<< "${_sr_csv_c}"
+        for _s_c in "${_sr_shards_c[@]}"; do
+            _s_c=$(printf '%s' "${_s_c}" | xargs)
+            [ -z "${_s_c}" ] && continue
+            for ((_n_c=0; _n_c<NODE_PER_SHARD; _n_c++)); do
+                local _p=$(peer_port "$_s_c" "$_n_c" 2>/dev/null || echo "")
+                local _h=$(peer_host "$_s_c" "$_n_c" 2>/dev/null || echo "")
+                [ -z "$_h" ] || [ -z "$_p" ] && continue
+                timeout --foreground 10 ssh -n \
+                    -i "${KEY_FILE:-${ROOT_DIR}/TShard.pem}" \
+                    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 \
+                    -o ServerAliveInterval=3 -o ServerAliveCountMax=1 \
+                    "${REMOTE_USER:-root}@${_h}" \
+                    "iptables -D INPUT -p tcp --dport ${_p} -j DROP 2>/dev/null || true; \
+                     iptables -D OUTPUT -p tcp --sport ${_p} -j DROP 2>/dev/null || true" 2>/dev/null &
+            done
+        done
+        sleep 2
+        set -u
+    fi
+}
+trap '_fi_cleanup_iptables' EXIT INT TERM
+
+
 _clear_tc_during_logs
 
 # ---- log fetch (parallel) ----
+echo "[logs] Fetching E2E-Latency, BLOCK_COMMITTED, EC/Raft stats and recovery lines from all logical replicas (parallel)..."
 ok=0 fail=0 total_e2e=0
 _tmp_logdir=$(mktemp -d)
 for ((n=0; n<NODE_PER_SHARD; n++)); do
@@ -400,6 +916,7 @@ for ((n=0; n<NODE_PER_SHARD; n++)); do
                 "test -f '${remote_log}' && cat '${remote_log}' || true" \
                 > "${local_raw_log}" 2>/dev/null || true
             ssh -n -i "${KEY_FILE}" "${SSH_OPTS[@]}" "${REMOTE_USER}@${host}" \
+                "test -f '${remote_log}' && (grep -E 'E2E-Latency|BLOCK_COMMITTED|EC-Stats|Raft-Stats|Shard-Recovery|GetChunk|discover_max_height|reconstruct_block' '${remote_log}' || true)" \
                 > "${local_log}" 2>/dev/null || true
             echo "OK ${host} Shard${s}_node${n}" > "${_tmp_logdir}/${host}_Shard${s}_node${n}"
         ) &
@@ -463,8 +980,15 @@ if [ "${total_e2e}" -eq 0 ]; then
 fi
 
 echo "========================================================"
+echo "[fault-debug] fault_debug.log (SSH + client lifecycle diagnostics):"
+if [ -f "${LOCAL_WORK_DIR}/runtime/fault_debug.log" ]; then
+    cat "${LOCAL_WORK_DIR}/runtime/fault_debug.log"
+else
+    echo "(no fault_debug.log — fault injection did not run)"
+fi
+echo "--------------------------------------------------------"
 echo "[client-debug] groups observed by client:"
-grep -E "Added group|WARMUP DONE|MEASURE t=" "${LOCAL_WORK_DIR}/runtime/client_test.log" | head -n 30 || true
+grep -E "Added group|WARMUP DONE|MEASURE t=" "${LOCAL_WORK_DIR}/runtime/client_test.log" | head -n 60 || true
 echo "--------------------------------------------------------"
 tail -n 40 "${LOCAL_WORK_DIR}/runtime/client_test.log" || true
 echo "========================================================"

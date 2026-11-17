@@ -1,12 +1,13 @@
 #ifndef BRAFT_EC_MANAGER_H
 #define BRAFT_EC_MANAGER_H
 
+#include <atomic>
+#include <cstdint>
 #include <map>
-#include <string>
-#include <vector>
 #include <mutex>
-#include <memory>
-#include <butil/iobuf.h>
+#include <string>
+#include <utility>
+#include <vector>
 #include "braft/erasure_coder.h"
 #include "braft/configuration.h"
 
@@ -14,66 +15,105 @@ namespace braft {
 
 class NodeImpl;
 
-class BallotBox;
+// Lock-free EC latency accumulator — hot-path only does fetch_add.
+// A background timer dumps one line to stderr every kDumpIntervalSec seconds.
+struct ECLatencyStats {
+    std::atomic<int64_t> encode_count{0};
+    std::atomic<int64_t> encode_total_us{0};
+    std::atomic<int64_t> encode_max_us{0};
+    std::atomic<int64_t> elapsed_count{0};
+    std::atomic<int64_t> elapsed_total_us{0};
+    std::atomic<int64_t> elapsed_max_us{0};
+
+    void record_encode_us(int64_t us);
+    void record_elapsed_us(int64_t us);
+    void dump_and_reset();
+};
 
 class ECManager {
 public:
     ECManager(int k, int m);
     ~ECManager();
 
-    void init(NodeImpl* node, BallotBox* ballot_box);
+    void init(NodeImpl* node);
 
-    struct ECTask {
-        std::string context_id;
-        int64_t height;
-        int64_t start_time_ms;
-        int required_acks;
-        int received_acks;
-        bool finished;
-        std::mutex mutex;
+    int k() const { return _k; }
+    int m() const { return _m; }
+
+    // Leader-local monotonic id of one distribution attempt. Together with the
+    // leader term it tags every chunk of that attempt: holders keep, per
+    // (source_shard, height, index), only the chunk with the largest
+    // (term, ec_seq). That is what makes it safe to reuse a block height after
+    // an aborted attempt, and what stops a late RPC from a deposed leader from
+    // overwriting a newer generation.
+    int64_t next_attempt_seq() {
+        return _attempt_seq.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    // Blocking EC barrier. Encodes |data| and sends all K+M chunks to
+    // |peers|[0..K+M) in parallel; returns true iff at least |required_acks|
+    // holders accepted their chunk before |timeout_ms| elapsed.
+    //
+    // This is the "distribute first, then consensus" gate: the caller must not
+    // append the block to the Raft log unless this returns true. It blocks for
+    // up to |timeout_ms| and must therefore be called WITHOUT any raft lock
+    // held (BlockProducer::produce_block is such a place).
+    bool encode_and_distribute_sync(
+            const std::string& data, int64_t block_height,
+            const std::vector<std::pair<PeerId, std::string>>& peers,
+            const std::string& group_id, int64_t term, int64_t ec_seq,
+            int required_acks, int64_t timeout_ms);
+
+    // Returns true iff the chunk was accepted. A tagged chunk whose
+    // (term, ec_seq) is smaller than the slot's current tag is rejected, so an
+    // older generation can never overwrite a newer one. An empty slot accepts
+    // any tag (including the untagged (0,0) store used by the legacy
+    // BlockchainService EC RPC).
+    bool store_chunk(const std::string& source_shard, int64_t height, int index,
+                     int64_t term, int64_t ec_seq, const std::string& data);
+
+    // Returns the stored payload (empty if absent) and, on hit, its generation
+    // tag through |term|/|ec_seq|.
+    std::string get_chunk(const std::string& source_shard, int64_t height, int index,
+                          int64_t* term, int64_t* ec_seq);
+
+    bool verify_reconstruction(const std::string& original_data, int64_t height,
+                               const std::string& self_shard,
+                               const std::vector<std::string>& original_chunks,
+                               const std::vector<std::pair<PeerId, std::string>>& peers);
+
+    // ======== Shard Recovery API (gated by --recover_from_ec flag) ========
+    // Reconstruct a single block from EC chunks stored on remote peers.
+    // self_shard names the shard being recovered: only chunks produced by that
+    // shard are fetched. Chunks are grouped by their (term, ec_seq) generation
+    // and only the newest generation is decoded; an older group is never used
+    // as a fallback. Returns the original block data, or empty on failure.
+    std::string reconstruct_block(const std::string& self_shard, int64_t height,
+        const std::vector<std::pair<PeerId, std::string>>& peers);
+
+    // Discover the maximum recoverable block height by binary-searching
+    // GetChunk RPCs against remote peers. Returns 0 if no chunks found.
+    int64_t discover_max_height(const std::string& self_shard,
+        const std::vector<std::pair<PeerId, std::string>>& peers);
+
+private:
+    struct StoredChunk {
+        int64_t term = 0;
+        int64_t ec_seq = 0;
+        std::string data;
     };
 
-    // Async interface
-    std::string encode_and_distribute_async(const butil::IOBuf& data);
-    std::string encode_and_distribute_async(const std::string& data, int64_t block_height, 
-                                            const std::vector<std::pair<PeerId, std::string>>& peers, 
-                                            const std::string& group_id);
-    
-    // Internal helper for background execution
-    void internal_distribute_wrapper(const std::string& data, int64_t height, 
-                           const std::vector<std::string>& chunks, 
-                           const std::vector<std::pair<PeerId, std::string>>& peers, 
-                           const std::string& group_id, const std::string& ctx_id);
-
-    void track_log_entry(int64_t log_index, const std::string& context_id);
-    int64_t allowed_commit_index();
-
-    bool encode_and_distribute(const std::string& data, int64_t block_height, const std::vector<std::pair<PeerId, std::string>>& peers, const std::string& group_id);
-
-    void store_chunk(int64_t height, int index, const std::string& data);
-    std::string get_chunk(int64_t height, int index);
-    bool verify_reconstruction(const std::string& original_data, int64_t height, 
-                               const std::vector<std::string>& original_chunks, 
-                               const std::vector<std::pair<PeerId, std::string>>& peers);
-                               
-private:
-    void distribute_chunks(const std::string& original_data, int64_t height, 
-                           const std::vector<std::string>& chunks, 
-                           const std::vector<std::pair<PeerId, std::string>>& peers, 
-                           const std::string& group_id);
+    void start_stats_dump_timer();
 
     int _k;
     int _m;
     ErasureCoder* _coder;
     NodeImpl* _node;
-    BallotBox* _ballot_box;
-    
-    std::mutex _chunk_mutex;
-    std::map<int64_t, std::map<int, std::string>> _chunks_storage;
+    std::atomic<int64_t> _attempt_seq{0};
 
-    std::mutex _task_mutex;
-    std::map<std::string, std::shared_ptr<ECTask>> _pending_tasks_by_id;
-    std::map<int64_t, std::shared_ptr<ECTask>> _pending_tasks_by_index;
+    std::mutex _chunk_mutex;
+    // [source_shard][height][chunk_index] -> newest generation of that chunk
+    std::map<std::string, std::map<int64_t, std::map<int, StoredChunk>>> _chunks_storage;
 };
 
 } // namespace braft

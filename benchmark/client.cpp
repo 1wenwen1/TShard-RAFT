@@ -33,7 +33,20 @@ DEFINE_int32(target_qps, 100000, "Target QPS for Open-loop benchmark");
 DEFINE_int32(thread_num, 50, "Number of hardware threads/queues to drive load");
 DEFINE_int32(max_inflight, 20000, "Max in-flight RPC requests to prevent Client OOM");
 DEFINE_int32(timeout_ms, 10000, "Timeout per RPC in ms; must be >> max server block latency");
+DEFINE_int32(leader_discovery_timeout_ms, 1000,
+             "Total budget for one leader-discovery attempt (refresh_leader), in ms. "
+             "Kept small on purpose: a sender thread pays this SYNCHRONOUSLY every time "
+             "it picks a shard whose leader is unknown, so a large value lets one slow "
+             "shard stall every sender thread. NOTE: must NOT be named "
+             "'discovery_timeout_ms' — brpc's discovery_naming_service.cpp already "
+             "defines that name and gflags aborts at startup on duplicates.");
 DEFINE_int32(warmup_s, 10, "Warm-up seconds; stats during this window are discarded");
+DEFINE_int32(leader_discovery_backoff_ms, 1000,
+             "Per-shard circuit-breaker window (ms). After a leader-discovery attempt "
+             "for a shard fails, other sender threads SKIP that shard for this long "
+             "instead of each paying the synchronous discovery cost. Bounds the total "
+             "discovery cost of one unreachable shard to ~1 attempt per window, and "
+             "bounds how long a genuine leader change takes to be noticed.");
 // ===============================================================================
 
 DEFINE_bool(use_bthread, false, "Use bthread to send requests");
@@ -42,6 +55,7 @@ DEFINE_int32(shard_num, 2, "Total number of shards");
 DEFINE_int32(cross_shard_ratio, 0, "Percentage of cross-shard transactions (0-100); 0=intra-shard baseline");
 DEFINE_int32(payload_size, 0, "Size in bytes for the extra random payload");
 DEFINE_string(all_conf, "", "Configuration of all shards, format: Group1:conf1;Group2:conf2...");
+DEFINE_bool(direct_peer_mode, false, "Send directly to configured peers instead of using braft leader discovery");
 
 // Helper function to manually parse IPv6 addresses with brackets [IPv6]:port:idx
 int parse_peer(const std::string& peer_str, braft::PeerId* peer) {
@@ -126,9 +140,17 @@ bvar::LatencyRecorder g_latency_recorder("transaction_client");
 std::atomic<int64_t> g_total_req(0);
 std::atomic<int64_t> g_sent_req(0);
 std::atomic<int64_t> g_inflight_req(0);
+std::atomic<int64_t> g_failed_req(0);
 std::vector<std::string> g_groups;
+std::map<std::string, std::vector<braft::PeerId>> g_group_peers;
 std::string g_payload_data;
 std::atomic<bool> g_warmup_done(false);
+
+// [circuit breaker] Per-group deadline (us) before which NO sender thread retries
+// leader discovery for that group. Only the thread that wins the CAS pays the
+// synchronous refresh_leader(); everyone else skips the shard cheaply.
+// Indexed by the group's position in g_groups; sized in main() before threads start.
+static std::unique_ptr<std::atomic<int64_t>[]> g_next_discovery_us;
 
 // 异步回调类：请求到达后在此处理返回结果，不阻塞主发送线程
 class BenchClosure : public google::protobuf::Closure {
@@ -140,6 +162,14 @@ public:
         g_inflight_req.fetch_sub(1, std::memory_order_relaxed);
         
         if (cntl.Failed()) {
+            int64_t failed = g_failed_req.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (failed <= 10 || failed % 1000 == 0) {
+                LOG(WARNING) << "SubmitTx failed count=" << failed
+                             << " group=" << _group
+                             << " remote=" << cntl.remote_side()
+                             << " error_code=" << cntl.ErrorCode()
+                             << " error_text=" << cntl.ErrorText();
+            }
             if (cntl.ErrorCode() != brpc::ELIMIT && cntl.ErrorCode() != EAGAIN) {
                 braft::rtb::update_leader(_group, braft::PeerId());
             }
@@ -159,6 +189,54 @@ private:
     std::string _group;
 };
 
+// Advance the open-loop pacing clock by one slot. Extracted so the
+// circuit-breaker skip path can consume its slot exactly like a real send does --
+// that is what preserves the "4/5 of the offered load reaches healthy shards,
+// 1/5 is dropped" semantics of the fault-injection experiment.
+// [no busy-wait] Sleep for the WHOLE remaining interval; never spin.
+//
+// WHY THIS CHANGED: this used to sleep until 500us before the target and then
+// spin on `asm volatile("pause")` for the remainder, to sharpen the pacing edge.
+// At this benchmark's settings that spin consumes most of the controller:
+//     interval_us = 1000000 * thread_num / target_qps
+//                 = 1000000 * 50 / 25000 = 2000us
+//     -> 500 sends/s per thread, each spinning up to 500us
+//     -> 0.25 CPU-seconds per second per thread = 25% duty
+//     -> x50 threads = 12.5 CORES of pure busy-wait
+// A spinning bthread does NOT yield its worker pthread, so those 12.5 cores are
+// taken away from brpc's RPC callbacks and from the other sender bthreads.
+//
+// MEASURED: the controller's loadavg settles at 12.4, matching the 12.5 cores
+// computed above. That leaves the box at its limit, and any additional work tips
+// it over. During a one-shard fault, in_flight went to EXACTLY 0 for seven
+// seconds -- not "low", zero -- meaning no sender bthread was scheduled at all
+// while the fault's failed-RPC callbacks and route-table writes were handled.
+// The client's own comment further down already named this failure mode
+// ("纯自旋 (busy-wait) 会占满 CPU，饿死同机器上的 bthread RPC 回调"), but the fix
+// at the time only shortened the spin instead of removing it.
+//
+// COST OF REMOVING IT: bthread_usleep has ~100us granularity, so per-thread
+// pacing jitter grows from ~0 to ~100us. Each thread paces against its own
+// absolute clock, so the aggregate offered rate is unchanged -- the jitter does
+// not accumulate across threads. A small constant rate error is a far better
+// trade than saturating the box that also runs the RPC callbacks.
+static void pace_advance(int64_t loop_start_us, int64_t interval_us,
+                         int64_t* next_send_time_us) {
+    int64_t target_time_us = loop_start_us + interval_us;
+    int64_t now_us = butil::gettimeofday_us();
+    const int64_t wait_us = target_time_us - now_us;
+    if (wait_us > 0) {
+        // 全部等待时间交还 OS，让 bthread 回调与本机其它 sender 可运行
+        bthread_usleep(static_cast<useconds_t>(wait_us));
+    }
+    *next_send_time_us = target_time_us;
+    now_us = butil::gettimeofday_us();
+    // 反堆积爆发：落后物理时钟太多(例如系统卡死)就把计划时间拉回当下
+    if (now_us > *next_send_time_us + 1000000) {
+        *next_send_time_us = now_us;
+    }
+}
+
 static void* sender(void* arg) {
     thread_local std::map<std::string, std::shared_ptr<brpc::Channel>> channel_cache;
 
@@ -166,31 +244,64 @@ static void* sender(void* arg) {
     int64_t interval_us = (1000000L * FLAGS_thread_num) / FLAGS_target_qps;
     if (interval_us <= 0) interval_us = 1;
     
+    int64_t next_send_time_us = butil::gettimeofday_us();
 
     while (!brpc::IsAskedToQuit()) {
         if (g_groups.empty()) {
             bthread_usleep(100000);
+            next_send_time_us = butil::gettimeofday_us();
             continue;
         }
 
         // [CO-fix] Capture intended dispatch time BEFORE any backpressure wait.
         // The original if+continue silently discarded the queueing wait (Coordinated Omission).
-        int64_t loop_start_us = butil::gettimeofday_us();
+        int64_t loop_start_us = next_send_time_us;
 
         // Blocking wait (not skip): queueing delay is now included in the E2E latency measurement.
         while (g_inflight_req.load(std::memory_order_relaxed) >= FLAGS_max_inflight) {
             bthread_usleep(500);
         }
 
-        std::string group = g_groups[butil::fast_rand_less_than(g_groups.size())];
+        const size_t gi = butil::fast_rand_less_than(g_groups.size());
+        std::string group = g_groups[gi];
 
         braft::PeerId leader;
-        if (braft::rtb::select_leader(group, &leader) != 0) {
-            butil::Status st = braft::rtb::refresh_leader(group, FLAGS_timeout_ms);
-            if (!st.ok()) {
+        if (FLAGS_direct_peer_mode) {
+            auto peers_it = g_group_peers.find(group);
+            if (peers_it == g_group_peers.end() || peers_it->second.empty()) {
                 bthread_usleep(10000);
+                continue;
             }
-            continue;
+            leader = peers_it->second[butil::fast_rand_less_than(peers_it->second.size())];
+        } else {
+            if (braft::rtb::select_leader(group, &leader) != 0) {
+                // [circuit breaker] At most ONE thread per group per backoff window
+                // pays the synchronous discovery cost; every other thread skips the
+                // shard after one atomic read. Without this, an unreachable shard
+                // costs EVERY sender thread a full discovery on each pick, and total
+                // throughput collapses far below the 4/5 that the fault justifies
+                // (measured: 616/s instead of 4000/s with 1 of 5 shards down).
+                const int64_t _now_us = butil::gettimeofday_us();
+                int64_t _due_us = g_next_discovery_us[gi].load(std::memory_order_relaxed);
+                if (_now_us < _due_us) {
+                    // Window still closed for this shard: skip it cheaply.
+                } else if (g_next_discovery_us[gi].compare_exchange_strong(
+                               _due_us,
+                               _now_us + (int64_t)FLAGS_leader_discovery_backoff_ms * 1000)) {
+                    // Won the claim: this thread runs the (bounded) discovery so a
+                    // genuine leader change is still noticed within one window.
+                    butil::Status st = braft::rtb::refresh_leader(
+                        group, FLAGS_leader_discovery_timeout_ms);
+                    if (!st.ok()) {
+                        bthread_usleep(10000);
+                    }
+                }
+                // Consume the pacing slot as if we had sent. The shard's share of the
+                // offered load is DROPPED, not rerouted, so the 4/5 throughput
+                // semantics of this experiment are preserved.
+                pace_advance(loop_start_us, interval_us, &next_send_time_us);
+                continue;
+            }
         }
 
         std::shared_ptr<brpc::Channel> channel_ptr;
@@ -200,6 +311,13 @@ static void* sender(void* arg) {
         } else {
             channel_ptr = std::make_shared<brpc::Channel>();
             if (channel_ptr->Init(leader.addr, NULL) != 0) {
+                static std::atomic<int64_t> init_failures(0);
+                int64_t failed = init_failures.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (failed <= 10 || failed % 1000 == 0) {
+                    LOG(WARNING) << "Fail to init direct channel count=" << failed
+                                 << " group=" << group
+                                 << " peer=" << leader;
+                }
                 bthread_usleep(10000);
                 continue;
             }
@@ -247,18 +365,7 @@ static void* sender(void* arg) {
         // [fix] 开环 Pacing：先 usleep 让出 CPU 给 bthread 回调，末端短暂自旋保精度
         // 纯自旋 (busy-wait) 会占满 CPU，饿死同机器上的 bthread RPC 回调，
         // 导致 BenchClosure::Run() 无法被调度，g_total_req 永远为 0。
-        int64_t target_time_us = loop_start_us + interval_us;
-        int64_t now_us = butil::gettimeofday_us();
-        if (target_time_us - now_us > 500) {
-            // 粗粒度 sleep：大部分等待时间交还 OS，让 bthread 回调可运行
-            usleep(static_cast<useconds_t>(target_time_us - now_us - 500));
-        }
-        // 精细自旋：最后 ≤500μs 内保持精度
-        while (butil::gettimeofday_us() < target_time_us) {
-#if defined(__x86_64__) || defined(__i386__)
-            asm volatile("pause\n": : :"memory");
-#endif
-        }
+        pace_advance(loop_start_us, interval_us, &next_send_time_us);
     }
     return NULL;
 }
@@ -286,6 +393,7 @@ int main(int argc, char* argv[]) {
              if (braft::rtb::update_configuration(group, c) != 0) {
                  LOG(ERROR) << "Fail to update route table for " << group;
              } else {
+                 c.list_peers(&g_group_peers[group]);
                  g_groups.push_back(group);
                  LOG(INFO) << "Added group: " << group;
              }
@@ -306,6 +414,7 @@ int main(int argc, char* argv[]) {
              if (braft::rtb::update_configuration(group, c) != 0) {
                  LOG(ERROR) << "Fail to update route table for " << group;
              } else {
+                 c.list_peers(&g_group_peers[group]);
                  g_groups.push_back(group);
                  LOG(INFO) << "Added group: " << group;
              }
@@ -315,6 +424,13 @@ int main(int argc, char* argv[]) {
     if (g_groups.empty()) {
         LOG(ERROR) << "No groups found in all_conf!";
         return -1;
+    }
+
+    // [circuit breaker] Size the per-group discovery deadlines now that the group
+    // list is final and BEFORE any sender thread starts reading them.
+    g_next_discovery_us = std::make_unique<std::atomic<int64_t>[]>(g_groups.size());
+    for (size_t _gi = 0; _gi < g_groups.size(); ++_gi) {
+        g_next_discovery_us[_gi].store(0, std::memory_order_relaxed);
     }
 
     std::vector<bthread_t> tids;

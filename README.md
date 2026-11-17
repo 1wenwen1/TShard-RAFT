@@ -24,21 +24,23 @@ TEEShard adds the following components to braft's consensus core:
 
 | Component | File | Description |
 |-----------|------|-------------|
-| **Block Producer** | `src/braft/block_producer.{h,cpp}` | Batches transactions into blocks for consensus |
-| **Transaction Coordinator** | `src/braft/transaction_coordinator.{h,cpp}` | Two-phase commit (2PC) across shards |
-| **EC Manager** | `src/braft/ec_manager.{h,cpp}` | Erasure coding for efficient BFT replication |
-| **Gearbox** | Runtime flag `-gearbox_quorum_ratio` | Reduced quorum ratio variant (same binary as TEEShard) |
-| **AHL** | Runtime flag `-ahl_enable` | Reference-committee cross-shard protocol (same binary as TEEShard) |
+| **Block Producer** | `src/braft/block_producer.{h,cpp}` | Batches transactions into blocks; runs the synchronous EC barrier before a block enters the Raft log |
+| **Transaction Coordinator** | `src/braft/transaction_coordinator.{h,cpp}` | Two-phase commit (2PC) across shards, with a cached brpc channel per target leader |
+| **EC Manager** | `src/braft/ec_manager.{h,cpp}` | Erasure coding: chunk distribution with `(term, ec_seq)` generation tags, plus shard reconstruction from remote chunks |
+| **Deferred node start** | `src/braft/node.{h,cpp}` | `init()` builds the node without joining Raft; `start()` joins after recovery |
+| **Gearbox** | Committee-size variant | TEEShard with a different shard/replica split (2 × 50 on the classic 100-node budget) |
+| **AHL** | Committee-size variant | TEEShard with AHL's shard sizing (2 × 50), EC off |
 
-All protocol variants share the same `transaction_server` binary. Gearbox and AHL
-are selected at runtime through command-line flags and shard/replica count
-parameters — no separate build targets are needed.
+All protocol variants share the same `transaction_server` binary and the same
+TEEShard code path. Gearbox and AHL differ only in shard count / replicas per
+shard — there is no `-gearbox_quorum_ratio` or `-ahl_enable` code path and no
+separate build target.
 
 The system is compared against the following baselines:
 
 - **Vanilla braft** (crash-fault tolerant consensus only)
-- **Gearbox** (quorum ratio tweak, same binary)
-- **AHL** (reference-committee cross-shard protocol, same binary)
+- **Gearbox** (same binary, smaller committee)
+- **AHL** (same binary, AHL shard sizing)
 
 ## Quick Start (One Command)
 
@@ -182,13 +184,26 @@ grep "max_items\|block_interval\|Server Stat" /tmp/teeshard_runtime/Shard1_node0
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `-gearbox_quorum_ratio` | Quorum ratio for Gearbox mode (0.0 = TEEShard default) | `0.0` |
-| `-enable_ec` | Enable erasure coding | `true` |
-| `-ec_k` | Erasure coding data shards | `2` |
-| `-ec_m` | Erasure coding parity shards | `1` |
-| `-block_interval` | Block production interval (ms) | `10` |
-| `-max_items_per_block` | Max transactions per block | `100` |
-| `-election_timeout_ms` | Raft leader election timeout | `5000` |
+| `-enable_ec` | Enable erasure coding (chunks are distributed before the block is proposed) | `false` |
+| `-EC_K` / `-EC_M` | Erasure coding data / parity shards | `2` / `1` |
+| `-ec_distribute_timeout_ms` | How long the EC barrier waits for K holder ACKs before dropping the block | `2000` |
+| `-ec_bound_block_inflight` | Allow at most one block in flight while EC is on, so the chunk key (block height) is unique | `true` |
+| `-recover_from_ec` | On startup, rebuild this shard from EC chunks on other shards before joining Raft | `false` |
+| `-block_interval` | Block production interval (ms) | `5000` |
+| `-max_items_per_block` | Max transactions/items per block | `2000` |
+| `-saturate_blocks_for_tps` | Pad every block to a full batch, so `Block_TPS` reflects saturated capacity | `false` |
+| `-saturate_block_max_inflight` | Max uncommitted blocks in saturation mode | `2` |
+| `-saturate_block_pad_payload_bytes` | Payload per padding tx (set to `-payload_size` for faithful block size) | `512` |
+| `-election_timeout_ms` | Raft leader election timeout (ms) | `1000` |
+| `-raft_disable_pre_vote` | Skip the pre-vote phase (saves one RTT, allows term inflation on partitions) | `false` |
+| `-two_pc_rpc_timeout_ms` | 2PC prepare/commit/abort RPC timeout (ms) | `2000` |
+| `-two_pc_retry_backoff_us` | Backoff after a transient 2PC RPC failure (µs) | `2000` |
+| `-hot_map_reserve` | Reserved buckets for the benchmark's hot maps | `262144` |
+
+Client-side flags: `-target_qps` (default `100000`), `-thread_num` (`50`),
+`-cross_shard_ratio` (`0`), `-payload_size` (`0`), `-direct_peer_mode`
+(`false`), `-leader_discovery_timeout_ms` (`1000`),
+`-leader_discovery_backoff_ms` (`1000`).
 
 ## Running Distributed Experiments
 

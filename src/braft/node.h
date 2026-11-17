@@ -706,6 +706,16 @@ public:
         return _state == STATE_LEADER;
     }
 
+    // Term of the current leadership, read under _mutex, or -1 when this node
+    // is not the leader. The EC barrier tags chunks with it so a late RPC from
+    // a deposed leader can never overwrite a newer generation (see
+    // ECManager::store_chunk). Returning -1 is what keeps a deposed node from
+    // reading the *new* term and tagging its chunks with the same term as the
+    // actual new leader: any chunk produced here carries a term in which this
+    // node was leader at the moment of the check, and at most one node leads a
+    // given term.
+    int64_t leader_term();
+
     int shard_id() {
         BAIDU_SCOPED_LOCK(_mutex);
         return _shard_id;
@@ -720,6 +730,16 @@ public:
     //
     // init node
     int init(const NodeOptions& options);
+
+    // [deferred start] Join raft: set the state to follower, arm the election
+    // timer, and publish this node in NodeManager. Until this is called the node
+    // is fully constructed -- log/meta storage, fsm caller, ballot box, EC
+    // manager, snapshot executor, replicator group -- but rejects every inbound
+    // raft RPC, because _state is still STATE_UNINITIALIZED and
+    // is_active_state() is false for it. A caller that must do state
+    // reconstruction on a node that is not yet a participant calls this only
+    // after that work is done.
+    int start();
 
     // shutdown local replica
     // done is user defined function, maybe response to client or clean some resource
@@ -1009,6 +1029,7 @@ private:
         LogEntry* entry;
         Closure* done;
         int64_t expected_term;
+        int64_t height;
     };
 
     struct AppendEntriesRpc : public butil::LinkNode<AppendEntriesRpc> {

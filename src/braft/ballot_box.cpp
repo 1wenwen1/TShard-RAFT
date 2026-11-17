@@ -21,14 +21,12 @@
 #include "braft/util.h"
 #include "braft/fsm_caller.h"
 #include "braft/closure_queue.h"
-#include "braft/ec_manager.h"
 
 namespace braft {
 
 BallotBox::BallotBox()
     : _waiter(NULL)
     , _closure_queue(NULL)
-    , _ec_manager(NULL)
     , _last_committed_index(0)
     , _pending_index(0)
 {
@@ -45,7 +43,6 @@ int BallotBox::init(const BallotBoxOptions &options) {
     }
     _waiter = options.waiter;
     _closure_queue = options.closure_queue;
-    _ec_manager = options.ec_manager;
     return 0;
 }
 
@@ -78,15 +75,7 @@ int BallotBox::commit_at(
     if (last_committed_index == 0) {
         return 0;
     }
-    
-    // EC Check
-    if (_ec_manager) {
-        int64_t ec_safe = _ec_manager->allowed_commit_index();
-        if (last_committed_index > ec_safe) {
-            last_committed_index = ec_safe;
-        }
-    }
-    
+
     if (last_committed_index < _pending_index) {
         return 0;
     }
@@ -95,9 +84,38 @@ int BallotBox::commit_at(
     // peers, the quorum would decrease by 1, e.g. 3 of 4 changes to 2 of 3. In
     // this case, the log after removal may be committed before some previous
     // logs, since we use the new configuration to deal the quorum of the
-    // removal request, we think it's safe to commit all the uncommitted 
+    // removal request, we think it's safe to commit all the uncommitted
     // previous logs, which is not well proved right now
     // TODO: add vlog when committing previous logs
+    {
+        // Lock-free Raft quorum latency dump (bypasses glog mutex).
+        // Measured from Ballot creation (append_pending_task) to first actual
+        // commit. EC is no longer part of this path: chunks must be ACKed
+        // before the entry is ever appended (see BlockProducer's EC barrier).
+        int64_t commit_start_us = _pending_meta_queue[last_committed_index - _pending_index].start_time_us;
+        int64_t commit_elapsed_us = butil::gettimeofday_us() - commit_start_us;
+        static std::atomic<int64_t> raft_count{0};
+        static std::atomic<int64_t> raft_total_us{0};
+        static std::atomic<int64_t> raft_max_us{0};
+        int64_t c = raft_count.fetch_add(1, std::memory_order_relaxed) + 1;
+        raft_total_us.fetch_add(commit_elapsed_us, std::memory_order_relaxed);
+        int64_t prev = raft_max_us.load(std::memory_order_relaxed);
+        while (commit_elapsed_us > prev &&
+               !raft_max_us.compare_exchange_weak(prev, commit_elapsed_us,
+                   std::memory_order_relaxed, std::memory_order_relaxed)) {}
+        if (c % 100 == 0) {
+            int64_t cnt = 100;
+            int64_t total = raft_total_us.exchange(0, std::memory_order_relaxed);
+            int64_t max_val = raft_max_us.exchange(0, std::memory_order_relaxed);
+            int64_t avg = total / cnt;
+            fprintf(stderr,
+                    "[Raft-Stats] raft_quorum_samples=%" PRId64
+                    " raft_quorum_avg_us=%" PRId64
+                    " raft_quorum_max_us=%" PRId64 "\n",
+                    cnt, avg, max_val);
+            fflush(stderr);
+        }
+    }
     for (int64_t index = _pending_index; index <= last_committed_index; ++index) {
         _pending_meta_queue.pop_front();
     }
@@ -106,46 +124,6 @@ int BallotBox::commit_at(
     _last_committed_index.store(last_committed_index, butil::memory_order_relaxed);
     lck.unlock();
     // The order doesn't matter
-    _waiter->on_committed(last_committed_index);
-    return 0;
-}
-
-int BallotBox::check_and_commit() {
-    std::unique_lock<raft_mutex_t> lck(_mutex);
-    if (_pending_index == 0) {
-        return 0;
-    }
-    
-    int64_t last_committed_index = 0;
-    for (size_t i = 0; i < _pending_meta_queue.size(); ++i) {
-        Ballot& bl = _pending_meta_queue[i];
-        if (bl.granted()) {
-            last_committed_index = _pending_index + i;
-        }
-    }
-
-    if (last_committed_index == 0) {
-         return 0;
-    }
-
-    if (_ec_manager) {
-        int64_t ec_safe = _ec_manager->allowed_commit_index();
-         if (last_committed_index > ec_safe) {
-            last_committed_index = ec_safe;
-        }
-    }
-
-    if (last_committed_index < _pending_index) {
-        return 0;
-    }
-    
-    for (int64_t index = _pending_index; index <= last_committed_index; ++index) {
-        _pending_meta_queue.pop_front();
-    }
-   
-    _pending_index = last_committed_index + 1;
-    _last_committed_index.store(last_committed_index, butil::memory_order_relaxed);
-    lck.unlock();
     _waiter->on_committed(last_committed_index);
     return 0;
 }
@@ -179,6 +157,7 @@ int BallotBox::append_pending_task(const Configuration& conf, const Configuratio
         CHECK(false) << "Fail to init ballot";
         return -1;
     }
+    bl.start_time_us = butil::gettimeofday_us();
 
     BAIDU_SCOPED_LOCK(_mutex);
     CHECK(_pending_index > 0);

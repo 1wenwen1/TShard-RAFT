@@ -54,16 +54,23 @@ bool ErasureCoder::encode(const std::string& data, std::vector<std::string>& chu
 
 bool ErasureCoder::decode(const std::vector<std::string>& chunks, const std::vector<int>& chunk_indices, int chunk_size, std::string& output_data) {
     if (_desc < 0 || chunks.size() < (size_t)_k) return false;
-    int num_fragments = chunks.size();
-    std::vector<char*> inputs(num_fragments);
-    for (int i = 0; i < num_fragments; ++i) {
-        inputs[i] = (char*)chunks[i].data();
+    // liberasurecode_decode wants a POSITIONAL fragment array of length K+M with
+    // NULL in every slot whose fragment is missing. The previous version passed a
+    // COMPACTED array and ignored chunk_indices completely, so any chunk set that
+    // was not exactly {0,1,..,n-1} got silently mis-assigned -- e.g. chunks with
+    // indices {1,2,3,4} were read as fragments {0,1,2,3} and decoded to garbage.
+    const int total = _k + _m;
+    std::vector<char*> inputs(total, NULL);
+    for (size_t i = 0; i < chunks.size() && i < chunk_indices.size(); ++i) {
+        const int idx = chunk_indices[i];
+        if (idx < 0 || idx >= total) continue;
+        inputs[idx] = (char*)chunks[i].data();
     }
     char *out_data = NULL;
     uint64_t out_data_len = 0;
-    
+
     // decode signature: liberasurecode_decode(desc, fragments, num_fragments, fragment_len, force_metadata_check, out_data, out_data_len)
-    int rc = liberasurecode_decode(_desc, inputs.data(), num_fragments, chunk_size, 1, &out_data, &out_data_len);
+    int rc = liberasurecode_decode(_desc, inputs.data(), total, chunk_size, 1, &out_data, &out_data_len);
     if (rc != 0) {
         LOG(ERROR) << "liberasurecode decode failed, rc=" << rc;
         return false;

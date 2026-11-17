@@ -19,10 +19,6 @@ source "${ENV_FILE}"
 CLUSTER_RUNNER="${ROOT_DIR}/cluster_experiement.sh"
 [ -f "${CLUSTER_RUNNER}" ] || { echo "[error] cluster runner not found: ${ROOT_DIR}/cluster_experiement.sh"; exit 1; }
 echo "[auto] cluster runner=${CLUSTER_RUNNER}"
-if ! grep -q "${CLUSTER_RUNNER_MARKER}" "${CLUSTER_RUNNER}"; then
-    echo "[error] cluster runner is stale: ${CLUSTER_RUNNER} missing ${CLUSTER_RUNNER_MARKER}"
-    exit 1
-fi
 
 split_csv() {
     local input=$1
@@ -74,18 +70,6 @@ choose_divisible_shards() {
     echo 1
 }
 
-gearbox_quorum_ratio_for_m() {
-    local committee_size=$1
-    local liveness_percent="${GEARBOX_LIVENESS_PERCENT:-20}"
-    local quorum=$(((committee_size * (100 - liveness_percent) + 99) / 100))
-    python3 - "$quorum" "$committee_size" <<'PY'
-import sys
-q = int(sys.argv[1])
-m = int(sys.argv[2])
-print(f"{q / m:.12g}")
-PY
-}
-
 calc_node_shards() {
     local model_name=$1
     local total_nodes=$2
@@ -115,7 +99,12 @@ RESULT_DIR="${RESULT_DIR:-${ROOT_DIR}/runtime_stats}"
 RESULT_CSV="${RESULT_CSV:-${RESULT_DIR}/experiment_results.csv}"
 DEBUG_DIR="${DEBUG_DIR:-${RESULT_DIR}/debug}"
 mkdir -p "${RESULT_DIR}" "${DEBUG_DIR}"
-if [ "${RESET_RESULTS:-false}" = "true" ] || [ ! -f "${RESULT_CSV}" ]; then
+# The CSV schema is owned by append_csv.py, which writes HEADER and backs up any
+# file with a mismatched schema. Do NOT duplicate the header here: a second,
+# stale copy is exactly how the Block_TPS / EC_* / Raft_Quorum columns went
+# missing from runs whose CSV had been pre-created by the shell.
+if [ "${RESET_RESULTS:-false}" = "true" ]; then
+    rm -f "${RESULT_CSV}"
 fi
 
 for s in "${SHARDS[@]}"; do
@@ -142,10 +131,7 @@ for s in "${SHARDS[@]}"; do
                             current_s="${GEARBOX_SHARD_NUM:-2}"
                             current_r="${GEARBOX_REPLICA_NUM:-$r}"
                             server_bin="${GEARBOX_SERVER_BIN:-transaction_server}"
-                            if [ "${GEARBOX_QUORUM_RATIO:-0}" != "0" ]; then
-                                server_extra_args="-gearbox_quorum_ratio=${GEARBOX_QUORUM_RATIO}"
-                            fi
-                            params_prefix="gearbox_quorum_ratio=${GEARBOX_QUORUM_RATIO:-0}"
+                            params_prefix="mode=gearbox"
                             current_ec="${GEARBOX_ENABLE_EC:-${ENABLE_EC:-false}}"
                             ;;
                         ahl)
@@ -156,18 +142,6 @@ for s in "${SHARDS[@]}"; do
                             server_extra_args="${AHL_SERVER_EXTRA_ARGS:-}"
                             params_prefix="ec=false;ahl_shard_size_only=true"
                             current_ec="${AHL_ENABLE_EC:-false}"
-                            ;;
-                                params_prefix="adapter=quorum"
-                            else
-                            fi
-                                continue
-                            fi
-                            if [ "${current_r}" -ge 16 ]; then
-                            fi
-                            if [ "${current_r}" -ge 16 ]; then
-                            fi
-                            client_extra_args="-direct_peer_mode=true"
-                            current_force_distributed_leader="false"
                             ;;
                         *)
                             echo "[skip] unsupported model: ${model}"
@@ -191,15 +165,6 @@ for s in "${SHARDS[@]}"; do
                                     current_s="$(choose_divisible_shards "${total_nodes}" "${AHL_TOTAL_NODE_SHARDS:-${AHL_SHARD_NUM:-2}}")"
                                 fi
                                 ;;
-                                if [ "${CALCULATE_NODE_SHARDS:-false}" != "true" ]; then
-                                fi
-                                    continue
-                                fi
-                                if [ $((total_nodes % current_s)) -ne 0 ]; then
-                                    continue
-                                fi
-                                current_r=$((total_nodes / current_s))
-                                ;;
                         esac
                         if [ $((total_nodes % current_s)) -ne 0 ]; then
                             echo "[skip] model=${model_name} total_nodes=${total_nodes} is not divisible by shards=${current_s}"
@@ -208,22 +173,6 @@ for s in "${SHARDS[@]}"; do
                         current_r=$((total_nodes / current_s))
                     else
                         total_nodes=$((current_s * current_r))
-                    fi
-
-                        else
-                        fi
-                        if [ "${current_r}" -ge 16 ]; then
-                        fi
-                        if [ "${current_r}" -ge 16 ]; then
-                        fi
-                        else
-                        fi
-                    fi
-
-                    if [ "${model_name}" = "gearbox" ]; then
-                        gearbox_ratio="$(gearbox_quorum_ratio_for_m "${current_r}")"
-                        server_extra_args="-gearbox_quorum_ratio=${gearbox_ratio}"
-                        params_prefix="tdx=false;ec=false;gearbox_liveness_percent=${GEARBOX_LIVENESS_PERCENT:-20};gearbox_quorum_ratio=${gearbox_ratio};gearbox_quorum_size=$(((current_r * (100 - ${GEARBOX_LIVENESS_PERCENT:-20}) + 99) / 100))"
                     fi
 
                     params="model_shards=${current_s};model_replicas=${current_r};total_nodes=${total_nodes}"
@@ -247,10 +196,6 @@ for s in "${SHARDS[@]}"; do
                     host_line=$(mk_hosts_literal "${total_nodes}") || { echo "[error] HOSTS_CSV is empty"; exit 1; }
                     tmp=$(mktemp)
                     cp "${CLUSTER_RUNNER}" "${tmp}"
-                    if ! grep -q "${CLUSTER_RUNNER_MARKER}" "${tmp}"; then
-                        echo "[error] copied cluster runner is stale: ${tmp} missing ${CLUSTER_RUNNER_MARKER}"
-                        exit 1
-                    fi
 
                     sed -i "s/^SHARD_NUM=.*/SHARD_NUM=${current_s}/" "${tmp}"
                     sed -i "s/^NODE_PER_SHARD=.*/NODE_PER_SHARD=${current_r}/" "${tmp}"
@@ -275,7 +220,6 @@ for s in "${SHARDS[@]}"; do
                     echo "[run] model=${model_name} shards=${current_s} reps=${current_r} batch=${b} target_qps=${target_qps}"
                     (
                         echo "[auto] cluster runner=${CLUSTER_RUNNER}"
-                        echo "[auto] cluster runner marker=${CLUSTER_RUNNER_MARKER}"
                         MODEL_NAME="${model_name}" \
                         ROOT_DIR="${ROOT_DIR}" \
                         SERVER_BIN="${server_bin}" \

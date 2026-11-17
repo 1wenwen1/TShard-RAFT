@@ -42,7 +42,6 @@ public:
     std::vector<PeerId>* peers; // peers
     std::vector<PeerId>* old_peers; // peers
     butil::IOBuf data;
-    std::string ec_ctx_id;
 
     LogEntry();
 

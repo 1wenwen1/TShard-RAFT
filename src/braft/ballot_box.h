@@ -29,17 +29,14 @@ namespace braft {
 
 class FSMCaller;
 class ClosureQueue;
-class ECManager; 
 
 struct BallotBoxOptions {
-    BallotBoxOptions() 
+    BallotBoxOptions()
         : waiter(NULL)
         , closure_queue(NULL)
-        , ec_manager(NULL)
     {}
     FSMCaller* waiter;
     ClosureQueue* closure_queue;
-    ECManager* ec_manager;
 };
 
 struct BallotBoxStatus {
@@ -62,9 +59,6 @@ public:
     // Set logs in [first_log_index, last_log_index] are stable at |peer|.
     int commit_at(int64_t first_log_index, int64_t last_log_index,
                   const PeerId& peer);
-
-    // Re-evaluates commit status (used by ECManager trigger)
-    int check_and_commit();
 
     // Called when the leader steps down, otherwise the behavior is undefined
     // When a leader steps down, the uncommitted user applications should 
@@ -100,7 +94,6 @@ private:
 
     FSMCaller*                                      _waiter;
     ClosureQueue*                                   _closure_queue;
-    ECManager*                                      _ec_manager;
     raft_mutex_t                                    _mutex;
     butil::atomic<int64_t>                          _last_committed_index;
     int64_t                                         _pending_index;

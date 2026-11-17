@@ -302,12 +302,25 @@ void Replicator::_on_heartbeat_returned(
         BRAFT_VLOG << ss.str();
 
         // TODO: Should it be VLOG?
-        LOG_IF(WARNING, (r->_consecutive_error_times++) % 10 == 0)
+        r->_consecutive_error_times++;
+        LOG_IF(WARNING, (r->_consecutive_error_times) % 10 == 0)
                         << "Group " << r->_options.group_id
                         << " fail to issue RPC to " << r->_options.peer_id
                         << " _consecutive_error_times=" << r->_consecutive_error_times
                         << ", " << cntl->ErrorText();
-        r->_start_heartbeat_timer(start_time_us);
+        if (r->_consecutive_error_times < 5) {
+            // Fast retry: 100ms heartbeat instead of full dynamic_heartbeat_timeout_ms
+            LOG(INFO) << "[REPL-DBG] Group " << r->_options.group_id
+                      << " peer=" << r->_options.peer_id
+                      << " heartbeat fast retry " << r->_consecutive_error_times << "/5 in 100ms";
+            r->_start_heartbeat_timer(start_time_us + 100000);
+        } else {
+            LOG(INFO) << "[REPL-DBG] Group " << r->_options.group_id
+                      << " peer=" << r->_options.peer_id
+                      << " heartbeat entering BLOCK for " << *r->_options.dynamic_heartbeat_timeout_ms
+                      << "ms consecutive_errors=" << r->_consecutive_error_times;
+            r->_start_heartbeat_timer(start_time_us);
+        }
         CHECK_EQ(0, bthread_id_unlock(dummy_id)) << "Fail to unlock " << dummy_id;
         return;
     }
@@ -402,7 +415,8 @@ void Replicator::_on_rpc_returned(ReplicatorId id, brpc::Controller* cntl,
         BRAFT_VLOG << ss.str();
 
         // TODO: Should it be VLOG?
-        LOG_IF(WARNING, (r->_consecutive_error_times++) % 10 == 0)
+        r->_consecutive_error_times++;
+        LOG_IF(WARNING, (r->_consecutive_error_times) % 10 == 0)
                         << "Group " << r->_options.group_id
                         << " fail to issue RPC to " << r->_options.peer_id
                         << " _consecutive_error_times=" << r->_consecutive_error_times
@@ -411,6 +425,21 @@ void Replicator::_on_rpc_returned(ReplicatorId id, brpc::Controller* cntl,
         // so we need to block the follower for a while instead of looping until
         // it comes back or be removed
         // dummy_id is unlock in block
+        if (r->_consecutive_error_times < 5) {
+            // Fast retry: 100ms heartbeat instead of full block
+            LOG(INFO) << "[REPL-DBG] Group " << r->_options.group_id
+                      << " peer=" << r->_options.peer_id
+                      << " entering fast retry " << r->_consecutive_error_times << "/5 in 100ms"
+                      << " error=" << cntl->ErrorText();
+            r->_start_heartbeat_timer(start_time_us + 100000);
+            CHECK_EQ(0, bthread_id_unlock(r->_id)) << "Fail to unlock " << r->_id;
+            return;
+        }
+        LOG(INFO) << "[REPL-DBG] Group " << r->_options.group_id
+                  << " peer=" << r->_options.peer_id
+                  << " entering BLOCK for " << *r->_options.dynamic_heartbeat_timeout_ms
+                  << "ms consecutive_errors=" << r->_consecutive_error_times
+                  << " error=" << cntl->ErrorText();
         r->_reset_next_index();
         return r->_block(start_time_us, cntl->ErrorCode());
     }

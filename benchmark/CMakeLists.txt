@@ -15,9 +15,9 @@ set(PROTO_HEADER transaction.pb.h)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
 # ---- Executables --------------------------------------------------------------
-# All protocol variants (TEEShard, Gearbox, AHL) use transaction_server.
-# Gearbox switches to reduced quorum via -gearbox_quorum_ratio runtime flag.
-# AHL uses different shard/replica parameters with same server binary.
+# All protocol variants (TEEShard, Gearbox, AHL) use this one transaction_server.
+# Gearbox and AHL are committee-size variants (shard count x replicas per shard),
+# not separate code paths or binaries.
 add_executable(transaction_client client.cpp ${PROTO_SRC} ${PROTO_HEADER})
 add_executable(transaction_server server.cpp ${PROTO_SRC} ${PROTO_HEADER})
 

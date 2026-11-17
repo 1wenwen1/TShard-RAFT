@@ -1,7 +1,15 @@
+#!/usr/bin/env python3
+"""
+shard_recovery_patch/controller_dist_core/append_csv.py
+Full modified version — adds --fault-type argument + shard_recovery phase labels.
+Original: /root/controller_dist_core/append_csv.py
+"""
+
 import argparse
 import csv
 import re
 import sys
+from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -42,6 +50,15 @@ HEADER = [
     "Consensus_Commit_ms",
     "App_Apply_ms",
     "Protocol_Internal_ms",
+    "Kronos_PRBC_ms",
+    "Kronos_ACS_ms",
+    "Kronos_VACS_ms",
+    "Kronos_VOTE_ms",
+    "Kronos_LD_ms",
+    "Kronos_SIGN_ms",
+    "EC_Encode_ms",
+    "EC_Elapsed_ms",
+    "Raft_Quorum_ms",
     "Matched_Lines",
     "Measure_Matched_Lines",
 ]
@@ -59,10 +76,17 @@ WARMUP_DONE_RE = re.compile(r"\[WARMUP DONE\].*?target_qps=(\d+)")
 MEASURE_RE = re.compile(
     r"\[MEASURE t=(\d+)s\] in_flight=(\d+) tps_1s=(\d+) avg_tps=(\d+)"
 )
+# Per-second mode: parse the full MEASURE line including latency summary
+MEASURE_PER_SEC_RE = re.compile(
+    r"\[MEASURE t=(\d+)s\] in_flight=(\d+) tps_1s=(\d+) avg_tps=(\d+)"
+    r" latency_avg=(\d+)us p50=(\d+)us p99=(\d+)us"
+)
 BLOCK_COMMITTED_RE = re.compile(
     r"BLOCK_COMMITTED shard=(\S+) height=(\d+) txs=(\d+) prepares=(\d+) "
     r"commits=(\d+) aborts=(\d+) total_items=(\d+)"
 )
+# KRONOS_ROUND_RE and KRONOS_ADAPTER_ROUND_RE removed: Kronos C++ and
+# KronosAdapter now emit BLOCK_COMMITTED lines, so the unified
 # BLOCK_COMMITTED_RE path handles all models.
 DETAIL_US_FIELDS = {
     "PhaseSum_ms": "PhaseSum",
@@ -73,6 +97,12 @@ DETAIL_US_FIELDS = {
     "Consensus_Commit_ms": "Consensus_Commit",
     "App_Apply_ms": "App_Apply",
     "Protocol_Internal_ms": "Protocol_Internal",
+    "Kronos_PRBC_ms": "Kronos_PRBC",
+    "Kronos_ACS_ms": "Kronos_ACS",
+    "Kronos_VACS_ms": "Kronos_VACS",
+    "Kronos_VOTE_ms": "Kronos_VOTE",
+    "Kronos_LD_ms": "Kronos_LD",
+    "Kronos_SIGN_ms": "Kronos_SIGN",
 }
 
 
@@ -83,15 +113,12 @@ def parse_log_time(line: str):
     stamp = f"{parts[0]} {parts[1]}"
     if stamp.startswith("I"):
         stamp = stamp[1:]
-    # 尝试完整YYYYMMDD格式（Ubuntu glog）
     try:
         return datetime.strptime(stamp, "%Y%m%d %H:%M:%S.%f")
     except ValueError:
         pass
-    # 回退MMDD格式（Alibaba Cloud Linux 3 glog 0.3.5 无年份）
     try:
         parsed = datetime.strptime(stamp, "%m%d %H:%M:%S.%f")
-        # 用当前年份补全（年尾/年初可能偏1年，但不影响增量计算）
         return parsed.replace(year=datetime.now().year)
     except ValueError:
         return None
@@ -148,6 +175,108 @@ def parse_client_window(client_log: Path, duration_s: int, warmup_s: int):
     return measure_start, measure_end, float(measure_seconds), client_avg_tps, final_inflight
 
 
+def parse_per_second(client_log: Path):
+    """Extract per-second TPS/latency data from the client log for fault-inject
+    timeline plots. Returns a list of dicts, one per second of the measurement
+    window."""
+    rows = []
+    if not client_log or not client_log.exists():
+        return rows
+    with client_log.open("r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            m = MEASURE_PER_SEC_RE.search(line)
+            if not m:
+                continue
+            rows.append({
+                "t": int(m.group(1)),
+                "in_flight": int(m.group(2)),
+                "tps_1s": int(m.group(3)),
+                "avg_tps": float(m.group(4)),
+                "latency_avg_us": int(m.group(5)),
+                "latency_p50_us": int(m.group(6)),
+                "latency_p99_us": int(m.group(7)),
+            })
+    return rows
+
+
+def parse_fault_events(events_path: str):
+    """Read fault_events.txt written by cluster_experiement.sh and return
+    (drop_t, restore_t) — the MEASURE second when each event fired.
+    Returns (None, None) if the file is missing or unparseable."""
+    drop_t = None
+    restore_t = None
+    if not events_path:
+        return drop_t, restore_t
+    p = Path(events_path)
+    if not p.exists():
+        return drop_t, restore_t
+    with p.open("r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            try:
+                t = int(parts[1])
+            except ValueError:
+                continue
+            if parts[0] == "DROP" and drop_t is None:
+                drop_t = t
+            elif parts[0] == "RESTORE":
+                restore_t = t
+    return drop_t, restore_t
+
+
+def per_second_latency_from_server(shards: int, warmup_start):
+    """Scan merged server-side E2E-Latency lines and bucket them by MEASURE
+    second.  Returns a dict: {second: (p50_us, p90_us)} for seconds that have
+    at least MIN_SAMPLES data points (default 10).
+
+    The MEASURE second is derived from each E2E line's log timestamp relative
+    to *warmup_start* (the client's [WARMUP DONE] moment).  This gives a true
+    per-second latency distribution that is NOT contaminated by prior seconds,
+    unlike the client-side bvar::LatencyRecorder which accumulates forever.
+    """
+    MIN_SAMPLES = 10
+    buckets = defaultdict(list)
+    if not warmup_start:
+        return {}
+
+    log_files = [
+        RUNTIME_DIR / f"Shard{s}_merged" / "server.log"
+        for s in range(1, shards + 1)
+    ]
+    for log_file in log_files:
+        if not log_file.exists():
+            continue
+        with log_file.open("r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if "E2E-Latency" not in line:
+                    continue
+                dt = parse_log_time(line)
+                if not dt:
+                    continue
+                sec = int((dt - warmup_start).total_seconds())
+                if sec < 1:
+                    continue
+                intra = INTRA_RE.search(line)
+                if intra:
+                    buckets[sec].append(int(intra.group(1)))
+                    continue
+                cross = CROSS_RE.search(line)
+                if cross:
+                    buckets[sec].append(int(cross.group(1)))
+
+    result = {}
+    for sec, lats in buckets.items():
+        if len(lats) >= MIN_SAMPLES:
+            s = sorted(lats)
+            result[sec] = (s[len(s) // 2], s[int(len(s) * 0.90)])
+    return result
+
+
 def within_measure_window(completion_time, latency_us, measure_start, measure_end,
                          margin_ms: float = 500.0):
     """Check whether a completed E2E line belongs to the measurement window.
@@ -185,6 +314,9 @@ def collect_metrics(shards: int, duration_s: int, warmup_s: int, client_log: Pat
     commit_rpc = []
     com_mem = []
     com_cons = []
+    ec_encode = []
+    ec_elapsed = []
+    raft_quorum = []
     detail_values = {name: [] for name in DETAIL_US_FIELDS}
     first_time = None
     last_time = None
@@ -207,6 +339,24 @@ def collect_metrics(shards: int, duration_s: int, warmup_s: int, client_log: Pat
             for line in f:
                 scanned_lines += 1
                 file_lines += 1
+                # Also collect EC timing lines (lock-free, via fprintf stderr, now in microseconds)
+                ec_stats = re.search(r"\[EC-Stats\]\s+encode_samples=(\d+)\s+encode_avg_us=(\d+)\s+encode_max_us=(\d+)\s+elapsed_samples=(\d+)\s+elapsed_avg_us=(\d+)\s+elapsed_max_us=(\d+)", line)
+                if ec_stats:
+                    enc_cnt = int(ec_stats.group(1))
+                    enc_avg = int(ec_stats.group(2))
+                    enc_max = int(ec_stats.group(3))
+                    ela_cnt = int(ec_stats.group(4))
+                    ela_avg = int(ec_stats.group(5))
+                    ela_max = int(ec_stats.group(6))
+                    if enc_cnt > 0:
+                        ec_encode.append(enc_avg)
+                    if ela_cnt > 0:
+                        ec_elapsed.append(ela_avg)
+                # Also collect Raft-Stats lines (lock-free, via fprintf stderr)
+                # Format: [Raft-Stats] raft_quorum_samples=N raft_quorum_avg_us=N raft_quorum_max_us=N
+                raft_stats = re.search(r"\[Raft-Stats\]\s+raft_quorum_samples=(\d+)\s+raft_quorum_avg_us=(\d+)\s+raft_quorum_max_us=(\d+)", line)
+                if raft_stats:
+                    raft_quorum.append(int(raft_stats.group(2)))
                 if "E2E-Latency" not in line:
                     continue
                 matched_lines += 1
@@ -258,10 +408,8 @@ def collect_metrics(shards: int, duration_s: int, warmup_s: int, client_log: Pat
         )
         return collect_metrics(shards, duration_s, warmup_s, client_log, batch, use_client_window=False)
 
-    # ── Block-based TPS ────────────────────────────────────────────────
-    # Formula: Block_TPS = dedup_block_count × batch_size / measure_seconds
-    # This is the saturated-throughput metric: assumes blocks are full at
-    # capacity, using deduplicated committed block counts per shard.
+    # -- Block-based TPS --------------------------------------------------
+    # Formula: Block_TPS = dedup_block_count * batch_size / measure_seconds
     block_count_in_window = 0
     block_count_all = 0
     seen_blocks = set()
@@ -289,10 +437,8 @@ def collect_metrics(shards: int, duration_s: int, warmup_s: int, client_log: Pat
         block_tps = block_count_in_window * batch / measure_seconds
     elif block_count_all > 0 and measure_seconds > 0:
         block_tps = block_count_all * batch / measure_seconds
-    # ── End Block-based TPS ────────────────────────────────────────────
+    # -- End Block-based TPS ----------------------------------------------
 
-    # Pick appropriate Block_TPS.
-    # BLOCK_COMMITTED per committed round, so block_tps works for everyone.
     final_block_tps = block_tps
 
     server_all_tps = 0.0
@@ -330,6 +476,9 @@ def collect_metrics(shards: int, duration_s: int, warmup_s: int, client_log: Pat
         "Scanned_Lines": scanned_lines,
         "Matched_Lines": matched_lines,
         "Measure_Matched_Lines": measure_matched_lines,
+        "EC_Encode_ms": avg_ms(ec_encode),
+        "EC_Elapsed_ms": avg_ms(ec_elapsed),
+        "Raft_Quorum_ms": avg_ms(raft_quorum),
     }
     for output_name, values in detail_values.items():
         metrics[output_name] = avg_ms(values)
@@ -394,11 +543,81 @@ def main():
     parser.add_argument("--ec", type=str, default="false")
     parser.add_argument("--model", type=str, default="default")
     parser.add_argument("--params", type=str, default="None")
+    parser.add_argument("--per-second", action="store_true",
+                        help="Emit client-side per-second TPS/latency CSV for fault-inject timelines")
     parser.add_argument("--csv", default=str(DEFAULT_OUT_CSV))
+    parser.add_argument("--per-second-csv", default="",
+                        help="Path for the per-second CSV (default: same dir as --csv, _per_second suffix)")
+    parser.add_argument("--fault-events", default="",
+                        help="Path to fault_events.txt (DROP/RESTORE lines) for Phase annotation in --per-second mode")
+    parser.add_argument("--fault-type", default="leader_crash",
+                        choices=["leader_crash", "shard_recovery"],
+                        help="Fault injection type for Phase labeling in per-second CSV. "
+                             "leader_crash: steady/crash/recovery phases. "
+                             "shard_recovery: steady/shard_crash/shard_recovery phases.")
     args = parser.parse_args()
 
     out_csv = Path(args.csv)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
+
+    # -- Per-second mode (fault-inject timeline) --------------------------------
+    if args.per_second:
+        per_sec_rows = parse_per_second(Path(args.client_log))
+        if not per_sec_rows:
+            print("[append_csv][warn] no [MEASURE t=N] lines found for --per-second; "
+                  "skipping per-second CSV, falling through to aggregate row",
+                  file=sys.stderr)
+        else:
+            # -- Server-side per-second P50/P90 (not polluted by bvar accumulation) --
+            warmup_start, _, _, _, _ = parse_client_window(
+                Path(args.client_log), args.duration, args.warmup)
+            server_ps_lat = per_second_latency_from_server(args.shards, warmup_start)
+            if server_ps_lat:
+                p50_keys = sorted(server_ps_lat.keys())
+                print(f"[append_csv] server per-second latency: "
+                      f"{len(p50_keys)} seconds (t={p50_keys[0]}..{p50_keys[-1]})",
+                      file=sys.stderr)
+            else:
+                print("[append_csv][warn] server per-second latency empty; "
+                      "Server_P50_us/Server_P90_us will be 0",
+                      file=sys.stderr)
+
+            # Parse actual DROP/RESTORE timestamps for Phase annotation.
+            drop_t, restore_t = parse_fault_events(args.fault_events)
+            if drop_t is not None:
+                print(f"[append_csv] fault-events: DROP at t={drop_t}s, RESTORE at t={restore_t}s "
+                      f"fault_type={args.fault_type}", file=sys.stderr)
+            else:
+                print("[append_csv] fault-events: none (Phase will be 'unknown')", file=sys.stderr)
+            ps_csv = Path(args.per_second_csv) if args.per_second_csv else out_csv.with_suffix("")
+            ps_csv = Path(str(ps_csv).replace(".csv", "") + "_per_second.csv")
+
+            ps_header = ["Time_s", "InFlight", "TPS_1s", "Avg_TPS", "Latency_avg_us",
+                         "Latency_p50_us", "Latency_p99_us",
+                         "Server_P50_us", "Server_P90_us",
+                         "Phase"]
+            with open(ps_csv, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(ps_header)
+                for r in per_sec_rows:
+                    t = r["t"]
+                    if drop_t is not None and restore_t is not None:
+                        if t < drop_t:
+                            phase = "steady"
+                        elif t < restore_t:
+                            phase = "shard_crash" if args.fault_type == "shard_recovery" else "crash"
+                        else:
+                            phase = "shard_recovery" if args.fault_type == "shard_recovery" else "recovery"
+                    else:
+                        phase = "unknown"
+                    sp50, sp90 = server_ps_lat.get(t, (0, 0))
+                    writer.writerow([t, r["in_flight"], r["tps_1s"], f"{r['avg_tps']:.2f}",
+                                     r["latency_avg_us"], r["latency_p50_us"], r["latency_p99_us"],
+                                     sp50, sp90,
+                                     phase])
+            print(f"[append_csv] per-second CSV: {ps_csv} ({len(per_sec_rows)} rows) "
+                  f"fault_type={args.fault_type}", file=sys.stderr)
+
     metrics = collect_metrics(args.shards, args.duration, args.warmup, Path(args.client_log), args.batch)
     print(
         f"[append_csv] total scanned={metrics['Scanned_Lines']} matched={metrics['Matched_Lines']} "
@@ -438,6 +657,15 @@ def main():
         f"{metrics['Consensus_Commit_ms']:.2f}",
         f"{metrics['App_Apply_ms']:.2f}",
         f"{metrics['Protocol_Internal_ms']:.2f}",
+        f"{metrics['Kronos_PRBC_ms']:.2f}",
+        f"{metrics['Kronos_ACS_ms']:.2f}",
+        f"{metrics['Kronos_VACS_ms']:.2f}",
+        f"{metrics['Kronos_VOTE_ms']:.2f}",
+        f"{metrics['Kronos_LD_ms']:.2f}",
+        f"{metrics['Kronos_SIGN_ms']:.2f}",
+        f"{metrics['EC_Encode_ms']:.2f}",
+        f"{metrics['EC_Elapsed_ms']:.2f}",
+        f"{metrics['Raft_Quorum_ms']:.2f}",
         f"{metrics['Matched_Lines']}",
         f"{metrics['Measure_Matched_Lines']}",
     ]

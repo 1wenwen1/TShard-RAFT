@@ -16,10 +16,7 @@ GEARBOX_SHARDS="${GEARBOX_SHARDS:-2}"
 AHL_SHARDS="${AHL_SHARDS:-2}"
 REPLICAS_PER_SHARD="${REPLICAS_PER_SHARD:-20}"
 TOTAL_LOGICAL_REPLICAS="${TOTAL_LOGICAL_REPLICAS:-$((TEESHARD_SHARDS * REPLICAS_PER_SHARD))}"
-    exit 1
-fi
-    exit 1
-fi
+RUN_MODELS="${MODEL_LIST:-default,gearbox,ahl}"
 GEARBOX_REPLICAS_WAS_SET="${GEARBOX_REPLICAS+x}"
 if [ -z "${GEARBOX_REPLICAS_WAS_SET}" ] && [ $((TOTAL_LOGICAL_REPLICAS % GEARBOX_SHARDS)) -ne 0 ]; then
     echo "[error] total logical replicas ${TOTAL_LOGICAL_REPLICAS} is not divisible by Gearbox shards ${GEARBOX_SHARDS}"
@@ -87,7 +84,6 @@ required_files=(
     "${ROOT_DIR}/transaction_client"
     "${ROOT_DIR}/transaction_server"
 )
-fi
 for required in "${required_files[@]}"; do
     if [ ! -x "${required}" ]; then
         echo "[error] required executable missing or not executable: ${required}"
@@ -119,7 +115,6 @@ sync_nodes() {
         seen[$ip]=1
         ssh -n -i "${ROOT_DIR}/TShard.pem" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 root@"${ip}" "mkdir -p /root/braft/example/transaction"
         binaries=("${ROOT_DIR}/transaction_server" "${ROOT_DIR}/transaction_client")
-        fi
         rsync -az -e "ssh -i ${ROOT_DIR}/TShard.pem -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
             "${binaries[@]}" root@"${ip}":/root/braft/example/transaction/
         if [ -d "${ROOT_DIR}/libs" ]; then
@@ -130,8 +125,6 @@ sync_nodes() {
 }
 
 mkdir -p "${RESULT_DIR}"
-if [ "${RESET_RESULTS}" = "true" ] || [ ! -f "${RESULT_CSV}" ]; then
-fi
 
 cp "${ENV_FILE}" "${ENV_FILE}.bak"
 restore_env() {
@@ -148,13 +141,9 @@ set_env REPLICAS_PER_SHARD_LIST "${REPLICAS_PER_SHARD}"
 set_env GEARBOX_REPLICA_NUM "${GEARBOX_REPLICAS}"
 set_env AHL_REPLICA_NUM "${AHL_REPLICAS}"
 set_env GEARBOX_SERVER_BIN "transaction_server"
-set_env GEARBOX_QUORUM_RATIO "${GEARBOX_QUORUM_RATIO:-0.8}"
-set_env GEARBOX_LIVENESS_PERCENT "${GEARBOX_LIVENESS_PERCENT:-20}"
 set_env AHL_SERVER_BIN "transaction_server"
 set_env AHL_SERVER_EXTRA_ARGS ""
 set_env AHL_ENABLE_EC "false"
-else
-fi
 set_env MAX_ITEMS_LIST "${BATCH_SIZE_LIST}"
 set_env TARGET_QPS_LIST "${QPS_LIST}"
 set_env TARGET_QPS_IS_PER_SHARD "${TARGET_QPS_IS_PER_SHARD}"

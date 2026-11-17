@@ -5,14 +5,46 @@
 #include <brpc/channel.h>
 #include <butil/logging.h>
 #include <bthread/bthread.h>
+#include <gflags/gflags.h>
+
+DEFINE_int32(two_pc_rpc_timeout_ms, 2000, "Timeout for 2PC prepare/commit/abort RPCs.");
+DEFINE_int32(two_pc_retry_backoff_us, 2000, "Backoff after transient 2PC RPC failure.");
 
 namespace braft {
+
+// Reuse the Raft-level connect timeout so 2PC TCP connections get the same
+// 200 ms window as replicator / EC / snapshot channels.
+DECLARE_int32(raft_rpc_channel_connect_timeout_ms);
 
 TransactionCoordinator::TransactionCoordinator() : _node(NULL) {}
 TransactionCoordinator::~TransactionCoordinator() {}
 
 void TransactionCoordinator::init(NodeImpl* node) {
     _node = node;
+}
+
+std::shared_ptr<brpc::Channel> TransactionCoordinator::get_channel(const PeerId& leader) {
+    const std::string key = leader.to_string();
+
+    {
+        std::lock_guard<std::mutex> lock(_channel_mutex);
+        auto it = _channel_cache.find(key);
+        if (it != _channel_cache.end()) {
+            return it->second;
+        }
+    }
+
+    std::shared_ptr<brpc::Channel> channel(new brpc::Channel());
+    brpc::ChannelOptions co_opt;
+    co_opt.connect_timeout_ms = FLAGS_raft_rpc_channel_connect_timeout_ms;
+    if (channel->Init(leader.addr, &co_opt) != 0) {
+        LOG(WARNING) << "Fail to init 2PC channel to " << leader;
+        return std::shared_ptr<brpc::Channel>();
+    }
+
+    std::lock_guard<std::mutex> lock(_channel_mutex);
+    auto inserted = _channel_cache.emplace(key, channel);
+    return inserted.first->second;
 }
 
 struct CoordinatorArgs {
@@ -32,7 +64,7 @@ static void* coordinator_thread(void* arg) {
         args->tx_id,
         args->tx_data,
         args->target_shard,
-        args->peer_conf       
+        args->peer_conf
     );
     delete args;
     return NULL;
@@ -75,26 +107,25 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
             // Failed to select leader, update configuration and retry
             rtb::update_configuration(target_shard, peer_conf);
             rtb::refresh_leader(target_shard, 1000);
-            bthread_usleep(1000000);
+            bthread_usleep(FLAGS_two_pc_retry_backoff_us);
             continue;
         }
-        
-        // Initialize brpc channel to the leader
-        brpc::Channel channel;
-        
-        if (channel.Init(leader.addr, NULL) != 0) {
-            bthread_usleep(1000000);
+
+        // Reuse brpc channels to avoid per-transaction connection churn.
+        std::shared_ptr<brpc::Channel> channel = get_channel(leader);
+        if (!channel) {
+            bthread_usleep(FLAGS_two_pc_retry_backoff_us);
             continue;
         }
-        
+
         // Let the leader be the coordinator peer
         prepare_req.set_peer_id(leader.to_string());
-        RaftService_Stub stub(&channel);
+        RaftService_Stub stub(channel.get());
         brpc::Controller cntl;
-        cntl.set_timeout_ms(2000);
+        cntl.set_timeout_ms(FLAGS_two_pc_rpc_timeout_ms);
         PrepareResponse response;
         stub.prepare(&cntl, &prepare_req, &response, NULL);
-        
+
         if (!cntl.Failed()) {
             if (response.vote()) {
                 prepare_ok = true;
@@ -105,7 +136,7 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
             }
         } else {
             LOG(WARNING) << "2PC Prepare failed to " << target_shard << ": " << cntl.ErrorText();
-            bthread_usleep(1000000);
+            bthread_usleep(FLAGS_two_pc_retry_backoff_us);
         }
     }
 
@@ -114,7 +145,7 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
         CommitRequest commit_req;
         commit_req.set_tx_id(tx_id);
         commit_req.set_group_id(target_shard);
-        
+
         int com_retries = 0;
         while (true) {
             if (com_retries++ > 15) { // 15s max for commit
@@ -125,19 +156,19 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
             if (rtb::select_leader(target_shard, &leader) != 0) {
                 rtb::update_configuration(target_shard, peer_conf);
                 rtb::refresh_leader(target_shard, 1000);
-                bthread_usleep(1000000);
+                bthread_usleep(FLAGS_two_pc_retry_backoff_us);
                 continue;
             }
-            brpc::Channel channel;
-            if (channel.Init(leader.addr, NULL) != 0) { bthread_usleep(1000000); continue; }
+            std::shared_ptr<brpc::Channel> channel = get_channel(leader);
+            if (!channel) { bthread_usleep(FLAGS_two_pc_retry_backoff_us); continue; }
             commit_req.set_peer_id(leader.to_string());
-            RaftService_Stub stub(&channel);
+            RaftService_Stub stub(channel.get());
             brpc::Controller cntl;
-            cntl.set_timeout_ms(2000);
+            cntl.set_timeout_ms(FLAGS_two_pc_rpc_timeout_ms);
             CommitResponse response;
             stub.commit(&cntl, &commit_req, &response, NULL);
             if (!cntl.Failed() && response.success()) break;
-            bthread_usleep(1000000);
+            bthread_usleep(FLAGS_two_pc_retry_backoff_us);
         }
         // Notify coordinator shard to clean up coordinator-side pending entry (prevents memory leak).
         {
@@ -166,7 +197,7 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
         AbortRequest abort_req;
         abort_req.set_tx_id(tx_id);
         abort_req.set_group_id(target_shard);
-        
+
         int abt_retries = 0;
         while (true) {
             if (abt_retries++ > 5) {
@@ -177,19 +208,19 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
             if (rtb::select_leader(target_shard, &leader) != 0) {
                 rtb::update_configuration(target_shard, peer_conf);
                 rtb::refresh_leader(target_shard, 1000);
-                bthread_usleep(1000000);
+                bthread_usleep(FLAGS_two_pc_retry_backoff_us);
                 continue;
             }
-            brpc::Channel channel;
-            if (channel.Init(leader.addr, NULL) != 0) { bthread_usleep(1000000); continue; }
+            std::shared_ptr<brpc::Channel> channel = get_channel(leader);
+            if (!channel) { bthread_usleep(FLAGS_two_pc_retry_backoff_us); continue; }
             abort_req.set_peer_id(leader.to_string());
-            RaftService_Stub stub(&channel);
+            RaftService_Stub stub(channel.get());
             brpc::Controller cntl;
-            cntl.set_timeout_ms(2000);
+            cntl.set_timeout_ms(FLAGS_two_pc_rpc_timeout_ms);
             AbortResponse response;
             stub.abort(&cntl, &abort_req, &response, NULL);
             if (!cntl.Failed() && response.success()) break;
-            bthread_usleep(1000000);
+            bthread_usleep(FLAGS_two_pc_retry_backoff_us);
         }
         success = false;
         LOG(ERROR) << "2PC Transaction " << tx_id << " Aborted.";

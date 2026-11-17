@@ -20,6 +20,7 @@
 #include <butil/memory/singleton.h>
 #include <butil/containers/doubly_buffered_data.h>
 #include <butil/containers/flat_map.h>
+#include <butil/time.h>
 #include <brpc/controller.h>
 #include <brpc/channel.h>
 #include "braft/cli.pb.h"
@@ -170,9 +171,18 @@ butil::Status refresh_leader(const GroupId& group, int timeout_ms) {
         return butil::Status(ENOENT, "group %s is not registered in RouteTable",
                                     group.c_str());
     }
+    // timeout_ms is a TOTAL budget for the whole leader discovery, not per peer.
+    // Previously every peer got a fresh timeout_ms, so a group whose peers all
+    // stall cost |peers| x timeout_ms (20 peers x 20s = 400s) and pinned the
+    // calling thread. That is what made one dead shard freeze every sender.
+    const int64_t deadline_us = butil::gettimeofday_us() + (int64_t)timeout_ms * 1000;
     butil::Status error;
     for (Configuration::const_iterator
             iter = conf.begin(); iter != conf.end(); ++iter) {
+        const int64_t remain_ms = (deadline_us - butil::gettimeofday_us() + 999) / 1000;
+        if (remain_ms <= 0) {
+            break;  // discovery budget exhausted
+        }
         brpc::Channel channel;
         if (channel.Init(iter->addr, NULL) != 0) {
             if (error.ok()) {
@@ -187,7 +197,7 @@ butil::Status refresh_leader(const GroupId& group, int timeout_ms) {
             continue;
         }
         brpc::Controller cntl;
-        cntl.set_timeout_ms(timeout_ms);
+        cntl.set_timeout_ms((int)(remain_ms < timeout_ms ? remain_ms : timeout_ms));
         GetLeaderRequest request;
         request.set_group_id(group);
         GetLeaderResponse respones;
