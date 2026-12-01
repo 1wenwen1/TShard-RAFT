@@ -114,11 +114,7 @@ else
             strings "${bin}" | grep -q "__PAD__" \
                 && ok "${b}: block padding present" \
                 || bad "${b}: block padding marker missing"
-            if strings "${bin}" | grep -q "gearbox_quorum_ratio"; then
-                ok "${b}: gearbox_quorum_ratio present"
-            else
-                note "${b}: gearbox_quorum_ratio not built (M4 not applied yet)"
-            fi
+            strings "${bin}" | grep -q "gearbox_quorum_ratio"                 && ok "${b}: gearbox_quorum_ratio present"                 || bad "${b}: gearbox_quorum_ratio missing (stale binary?)"
         fi
     done
 

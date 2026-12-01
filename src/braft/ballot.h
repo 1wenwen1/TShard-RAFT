@@ -40,6 +40,22 @@ public:
     }
 
     int init(const Configuration& conf, const Configuration* old_conf);
+
+    // [gearbox] Override the majority quorum that init() just computed, using a
+    // ratio threshold:  q = floor(m * ratio) + 1.
+    //
+    // Called ONLY by the log-commit path (BallotBox::append_pending_task), and
+    // only when ratio > 0. The election path (NodeImpl::VoteBallotCtx) never
+    // calls it, so elections keep the plain majority -- with ratio 0.8 a
+    // 200-node WAN shard would need 160 votes per election and never converge.
+    //
+    // The +1 (rather than a plain ceil) makes ratio = 0.5 degenerate to exactly
+    // m/2+1, so no non-zero ratio can silently drop BELOW the majority and
+    // break Raft's quorum-intersection guarantee.
+    //
+    // MUST be called before the first grant(): _quorum is a countdown, and this
+    // assigns the full threshold rather than adjusting a partly consumed one.
+    void apply_quorum_ratio(double ratio);
     PosHint grant(const PeerId& peer, PosHint hint);
     void grant(const PeerId& peer);
     bool granted() const { return _quorum <= 0 && _old_quorum <= 0; }

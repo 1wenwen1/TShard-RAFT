@@ -169,7 +169,12 @@ for s in "${SHARDS[@]}"; do
                             current_s="${GEARBOX_SHARD_NUM:-2}"
                             current_r="${GEARBOX_REPLICA_NUM:-$r}"
                             server_bin="${GEARBOX_SERVER_BIN:-transaction_server}"
-                            params_prefix="mode=gearbox"
+                            # Gearbox raises only the log-commit quorum:
+                            # q = floor(m*ratio)+1; elections keep the majority.
+                            if [ "${GEARBOX_QUORUM_RATIO:-0}" != "0" ]; then
+                                server_extra_args="-gearbox_quorum_ratio=${GEARBOX_QUORUM_RATIO}"
+                            fi
+                            params_prefix="mode=gearbox;gearbox_quorum_ratio=${GEARBOX_QUORUM_RATIO:-0}"
                             current_ec="${GEARBOX_ENABLE_EC:-${ENABLE_EC:-false}}"
                             ;;
                         ahl)

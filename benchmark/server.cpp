@@ -526,7 +526,7 @@ public:
             LOG(INFO) << "Set " << final_peers.size() << " peers for EC (Remote: " << remote_peers.size() << ", Local: " << local_peers.size() << "). Offset: " << rot_offset;
         }
 
-        _node->block_producer()->start();
+        _node->block_producer()->start();        
     }
 
     // ======== Shard Recovery: EC-based state reconstruction ========
@@ -1296,7 +1296,10 @@ private:
 
 } // namespace transaction
 
+DECLARE_double(gearbox_quorum_ratio);
+
 int main(int argc, char* argv[]) {
+    (void)FLAGS_gearbox_quorum_ratio;
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
     google::InitGoogleLogging(argv[0]);

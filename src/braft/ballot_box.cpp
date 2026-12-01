@@ -17,10 +17,33 @@
 #include <butil/scoped_lock.h>
 #include <bvar/latency_recorder.h>
 #include <bthread/unstable.h>
+#include <gflags/gflags.h>
 #include "braft/ballot_box.h"
 #include "braft/util.h"
 #include "braft/fsm_caller.h"
 #include "braft/closure_queue.h"
+
+// [gearbox] Log-commit quorum as a ratio of the shard size.
+//
+// Gearbox raises the commit threshold above Raft's majority (m/2+1) so a shard
+// stays safe when its replicas are NOT assumed trustworthy (no TEE). Two
+// quorums of size q intersect in at least 2q-m nodes, so raising q is what buys
+// Byzantine tolerance: at the majority that intersection is only ~2 nodes and a
+// single lying replica can fork the shard.
+//
+// Threshold: q = floor(m * ratio) + 1. At ratio = 0.5 this is exactly m/2+1, so
+// no non-zero ratio can silently drop below the majority.
+//
+// Scope: log-commit only. Ballot is shared with the election path
+// (NodeImpl::VoteBallotCtx), which deliberately keeps the plain majority.
+//
+// NOTE: defined at global scope, NOT inside namespace braft -- the example
+// servers declare this flag at global scope (DECLARE_double(gearbox_quorum_ratio)),
+// and a definition inside namespace braft would land in braft::fLD:: and fail
+// to resolve.
+DEFINE_double(gearbox_quorum_ratio, 0.0,
+              "Gearbox log-commit quorum ratio: q = floor(m*ratio)+1. "
+              "0 (default) = standard Raft majority. Elections unaffected.");
 
 namespace braft {
 
@@ -157,6 +180,10 @@ int BallotBox::append_pending_task(const Configuration& conf, const Configuratio
         CHECK(false) << "Fail to init ballot";
         return -1;
     }
+    // [gearbox] Raise the commit threshold above the majority when configured.
+    // Done here, before the Ballot is queued: _quorum is still the full
+    // threshold (grant() only runs later, inside commit_at/check_and_commit).
+    bl.apply_quorum_ratio(FLAGS_gearbox_quorum_ratio);
     bl.start_time_us = butil::gettimeofday_us();
 
     BAIDU_SCOPED_LOCK(_mutex);

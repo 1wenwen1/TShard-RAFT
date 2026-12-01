@@ -43,9 +43,9 @@ sync_file() {
     if [ "${APPLY}" = "1" ]; then
         mkdir -p "$(dirname "${dst}")"
         cp -f "${src}" "${dst}"
-        echo "[copy] ${src#"${CANONICAL}/"} -> ${dst#"${REPO_ROOT}/"}"
+        echo "[copy] canonical:${src#"${CANONICAL}/"} -> artifact:${dst#"${REPO_ROOT}/"}"
     else
-        echo "[drift] ${dst#"${REPO_ROOT}/"} differs from ${src#"${CANONICAL}/"}"
+        echo "[drift] artifact:${dst#"${REPO_ROOT}/"} differs from canonical:${src#"${CANONICAL}/"}"
     fi
 }
 

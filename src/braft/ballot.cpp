@@ -16,6 +16,8 @@
 
 #include "braft/ballot.h"
 
+#include <cmath>
+
 namespace braft {
 
 Ballot::Ballot() : _quorum(0), _old_quorum(0), start_time_us(0) {}
@@ -43,6 +45,27 @@ int Ballot::init(const Configuration& conf, const Configuration* old_conf) {
     }
     _old_quorum = _old_peers.size() / 2 + 1;
     return 0;
+}
+
+void Ballot::apply_quorum_ratio(double ratio) {
+    if (ratio <= 0.0) {
+        return;     // 0 (the default) keeps the majority computed by init()
+    }
+    // A ratio above 1.0 would demand more votes than there are peers, and the
+    // shard would never commit again. Clamp to "every peer must vote" so a
+    // mistyped ratio degrades to slow instead of a silent permanent stall.
+    if (!_peers.empty()) {
+        const int m = (int)_peers.size();
+        const int q = (int)std::floor((double)m * ratio) + 1;
+        _quorum = q > m ? m : q;
+    }
+    if (!_old_peers.empty()) {
+        // Joint consensus: the outgoing configuration must independently reach
+        // its own threshold, so it is scaled by the same ratio.
+        const int m = (int)_old_peers.size();
+        const int q = (int)std::floor((double)m * ratio) + 1;
+        _old_quorum = q > m ? m : q;
+    }
 }
 
 Ballot::PosHint Ballot::grant(const PeerId& peer, PosHint hint) {
