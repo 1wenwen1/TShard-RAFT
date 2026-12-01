@@ -81,3 +81,94 @@ missing-reference sweep over `scripts/`.
 None. `1wenwen1/TShard-RAFT` is confirmed as the published URL (README and
 CITATION now agree), and `analysis/plot_latency_breakdown.py` is dropped rather
 than stubbed.
+
+---
+
+## 2026-12-01 — Self-contained artifact: build → distribute → run experiments
+
+Goal: `git clone` on a controller, build (non-TEE and TDX), distribute, and run
+the full paper experiment matrix from this repository alone.
+
+### M0 — repository hygiene
+- Committed the 2026-11-24 runnability fixes (staging, secrets, node init).
+- `.gitattributes`: LF for `*.sh`, `*.py`, `*.env`, `*.example`, `*.yml`.
+- `scripts/deployment/config.json.example`: documents the Aliyun settings
+  `cloud_deploy.sh` requires (`config.json` stays gitignored).
+- `scripts/dev/sync_from_canonical.sh`: one-way copy from the sibling
+  `braft_src/` (decision D1), allowlisted; `--apply` writes.
+
+### M1 — non-TEE build self-containment
+- `CMakeLists.txt`: portable protoc (`protobuf::protoc` first), optional
+  Abseil linkage (protobuf 3.21 on Ubuntu 24.04 needs it).
+- `scripts/stage_artifacts.sh`: collects `ldd` dependencies into
+  `scripts/libs/` and ships the liberasurecode dlopen backends. Nodes now need
+  no compiler; system libraries (libc/libstdc++/...) are deliberately not
+  shipped.
+- `setup.sh`: adds `libabsl-dev` + `rsync`, runs `verify_artifact.sh`.
+- `scripts/deployment/init.sh`: new `runtime` stage (rsync/python3 only).
+- `scripts/verify_artifact.sh`: shell/python syntax, parser self-test,
+  binary/`ldd`/symbols (`saturate_blocks_for_tps`, `__PAD__`,
+  `gearbox_quorum_ratio`, `SubmitRefBegin`).
+- `.github/workflows/build.yml`: ubuntu-22.04/24.04 build + local smoke test.
+
+### M2 — TDX build chain in the artifact
+- `scripts/deployment_tdx/`: `CMakeLists_tdx_libbraft.txt`,
+  `CMakeLists_tdx.txt`, `build_on_tdx.sh`, `package_and_build_on_tdx.sh`,
+  `init_tdx.sh`.
+- The package script stages `src/braft` + `benchmark/*` into the `/root/braft`
+  layout, ships liberasurecode `.so`/headers, builds, and recovers into
+  `scripts/tdx_binaries/` (overridable via `TDX_BIN_DIR`).
+- `build_on_tdx.sh`: ldd-based runtime-lib collection (no hardcoded sonames);
+  accepts any `liberasurecode.so.*`.
+- `init_tdx.sh`: dnf only; the old Achilles clone + direct cmake path is gone.
+- `sync_nodes_tdx.sh`: scp binaries + `libs/` into `REMOTE_DIR/libs` and rely
+  on `LD_LIBRARY_PATH`; no system installs.
+
+### M3 — experiment entry points
+- Ported `cross_shard/`, `overhead/`, `scalability/{LAN,WAN}/` (16 runners) and
+  `standalone/` from the controller tree.
+- Removed every Kronos code path; the dormant `Kronos_*` CSV columns stay for
+  schema compatibility.
+- `append_csv.py` / `append_csv_cross_ratio.py`: block identity is
+  `BlockHeader.timestamp` (`ts=`), with a height fallback for old binaries.
+- `scalability/_lib.sh`: `BLOCK_TPS_CEILING=1` injects
+  `-saturate_blocks_for_tps=true` (+ pad bytes).
+- `cluster_experiment.env`: `GEARBOX_QUORUM_RATIO`, `AHL_REF_*`,
+  `BLOCK_TPS_CEILING`.
+- Standalone runners no longer pre-write a stale CSV header.
+
+### M4 — Gearbox commit quorum
+- `Ballot::apply_quorum_ratio()` (`q = floor(m*ratio)+1`) and
+  `-gearbox_quorum_ratio` (global scope in `ballot_box.cpp`), applied only to
+  the log-commit path; elections keep the majority.
+- `server.cpp` keeps the matching `DECLARE_double`.
+- `cluster_experiment_auto.sh` passes the ratio and records it in the CSV.
+- `verify_artifact.sh` asserts the flag is present.
+
+### M5 — AHL reference committee (RefC)
+- `ahl_ref/` was forked from an older core (no deferred start, no EC barrier,
+  old commit gate), so it was NOT copied. The 18-hunk AHL delta was applied to
+  the current `server.cpp`; 16 hunks applied cleanly, 2 were resolved by hand.
+- **Explicitly reverted** the old tree's `_block_height.fetch_add(1)` design:
+  block build keeps `load()+1` and `process_block` keeps `store()`, preserving
+  EC chunk keys, snapshots and recovery.
+- `BLOCK_COMMITTED` keeps `total_items=... ts=...` and appends `ref=N` after
+  `ts=`, so the parser regex still matches on data shards.
+- `block_producer`: fifth `ref_msgs` payload vector and pool.
+- `transaction.proto`: Ref messages, `Block.ref_msgs`, four `SubmitRef*` RPCs.
+- CMake targets `transaction_server_ahlref` in the normal, artifact and TDX
+  builds; TDX packages the new sources and strips glog from both servers.
+- Runner: replaced with the A/B merged runner (RefC + EC recovery), Kronos
+  paths removed; `cluster_experiment_auto.sh` gains the `ahl_ref` model and
+  `REF_*` exports; `sync_nodes.sh` ships the ahlref binary when requested.
+
+### Verification status
+- Static: `bash -n` on every shell script, `py_compile` on every Python file,
+  parser self-test, `git diff --check`, `scripts/verify_artifact.sh --static`
+  all pass in the Windows workspace.
+- **Not verified locally**: C++ compilation and runtime (no toolchain in this
+  workspace). Remote checklist:
+  1. `bash setup.sh && bash run_local.sh 3 3 30` on Ubuntu 24.04 and 22.04.
+  2. `bash scripts/verify_artifact.sh` (linux symbols must all pass).
+  3. 3-host `MODEL_LIST=default,gearbox,ahl_ref` smoke run.
+  4. `package_and_build_on_tdx.sh <TDX_IP>` then `sync_nodes_tdx.sh`.

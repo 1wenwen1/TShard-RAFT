@@ -7,8 +7,9 @@ TEE-based Byzantine Fault-Tolerant (BFT) sharding protocol built on a modified
 [braft](https://github.com/baidu/braft) consensus core (industrial-grade C++ RAFT
 library based on [brpc](https://github.com/apache/brpc)).
 
-This repository contains the complete source code, benchmarks, experiment
-orchestration, and analysis tooling used in the TEEShard paper.
+This repository is self-contained: clone it on a controller machine, build,
+distribute to the worker nodes, and run the paper's experiment matrix. It also
+ships the TDX (TEE) build chain for the trusted-execution deployments.
 
 ## Paper
 
@@ -24,80 +25,57 @@ TEEShard adds the following components to braft's consensus core:
 
 | Component | File | Description |
 |-----------|------|-------------|
-| **Block Producer** | `src/braft/block_producer.{h,cpp}` | Batches transactions into blocks; runs the synchronous EC barrier before a block enters the Raft log |
+| **Block Producer** | `src/braft/block_producer.{h,cpp}` | Batches transactions into blocks; runs the synchronous EC barrier before a block enters the Raft log; optional saturation mode for Block_TPS |
 | **Transaction Coordinator** | `src/braft/transaction_coordinator.{h,cpp}` | Two-phase commit (2PC) across shards, with a cached brpc channel per target leader |
 | **EC Manager** | `src/braft/ec_manager.{h,cpp}` | Erasure coding: chunk distribution with `(term, ec_seq)` generation tags, plus shard reconstruction from remote chunks |
 | **Deferred node start** | `src/braft/node.{h,cpp}` | `init()` builds the node without joining Raft; `start()` joins after recovery |
-| **Gearbox** | Committee-size variant | TEEShard with a different shard/replica split (2 × 50 on the classic 100-node budget) |
-| **AHL** | Committee-size variant | TEEShard with AHL's shard sizing (2 × 50), EC off |
-
-All protocol variants share the same `transaction_server` binary and the same
-TEEShard code path. Gearbox and AHL differ only in shard count / replicas per
-shard — there is no `-gearbox_quorum_ratio` or `-ahl_enable` code path and no
-separate build target.
+| **Gearbox quorum** | `src/braft/ballot.{h,cpp}`, `ballot_box.cpp` | Log-commit quorum `q = floor(m*ratio)+1` via `-gearbox_quorum_ratio`; elections keep the majority |
+| **AHL reference committee** | `benchmark/server_ahlref.cpp`, `benchmark/ref_committee.{h,cpp}` | Dedicated BFT group `RefC` that orders the cross-shard 2PC logic; binary `transaction_server_ahlref` |
 
 The system is compared against the following baselines:
 
-- **Vanilla braft** (crash-fault tolerant consensus only)
-- **Gearbox** (same binary, smaller committee)
-- **AHL** (same binary, AHL shard sizing)
+- **Vanilla TEEShard** — 5×20 classic / 25×40 at 1000 nodes
+- **Gearbox** — same `transaction_server` with `-gearbox_quorum_ratio=0.8` (2×50 classic)
+- **AHL** — same binary with AHL's shard sizing (2×50 classic, EC off)
+- **AHL-RefC** — real reference committee, `transaction_server_ahlref`
 
 ## Quick Start (One Command)
 
-On a fresh Ubuntu 22.04 / 24.04 machine with `sudo`:
+On a fresh Ubuntu 22.04 / 24.04 machine with `sudo` and network access:
 
 ```bash
 git clone https://github.com/1wenwen1/TShard-RAFT.git
 cd TShard-RAFT
-bash setup.sh          # Install all deps + build + stage binaries (~20 min)
-bash run_local.sh 3 3 30   # Run local experiment (3 shards × 3 nodes, 30 s)
+bash setup.sh          # system deps + liberasurecode + brpc + build + stage (~20 min)
+bash run_local.sh 3 3 30   # 3 shards x 3 nodes, 30 s
 ```
 
-That's it. `setup.sh` handles everything: system packages, liberasurecode
-(registered with `ldconfig`), brpc, the TShard-RAFT build, and a copy of the
-binaries into `scripts/` so the experiment runners find them.
+`setup.sh` installs everything, builds the binaries, copies them (plus their
+shared libraries) into `scripts/`, and runs `scripts/verify_artifact.sh`.
 
-## Manual Setup (Step by Step)
+## Manual Setup
 
-If you prefer to understand each step or need to install on a different
-distribution, follow the manual instructions below.
-
-### 1. System Dependencies
+### 1. System dependencies
 
 ```bash
 sudo apt-get update -qq
 sudo apt-get install -y \
     build-essential cmake git autoconf automake libtool \
     libssl-dev libprotobuf-dev protobuf-compiler \
-    libgflags-dev libgoogle-glog-dev libleveldb-dev \
-    python3 python3-pip
+    libgflags-dev libgoogle-glog-dev libleveldb-dev libabsl-dev \
+    rsync python3 python3-pip
 ```
 
 ### 2. liberasurecode (from source, ~2 min)
 
-Required for the Erasure Coding Manager (`src/braft/ec_manager.cpp`).
-
 ```bash
 git clone --depth 1 https://github.com/openstack/liberasurecode.git /tmp/liberasurecode
-cd /tmp/liberasurecode
-./autogen.sh
+cd /tmp/liberasurecode && ./autogen.sh
 ./configure --prefix=$HOME/.local/liberasurecode-install
-make -j$(nproc)
-make install
-# Fix header path: source expects erasurecode/erasurecode.h,
-# but liberasurecode installs under liberasurecode/erasurecode.h
+make -j$(nproc) && make install
 ln -sfn liberasurecode $HOME/.local/liberasurecode-install/include/erasurecode
-# Register the install prefix on the runtime loader path: transaction_server and
-# transaction_client link liberasurecode dynamically and would otherwise fail
-# with "liberasurecode.so.1: cannot open shared object file".
 sudo sh -c "echo '$HOME/.local/liberasurecode-install/lib' > /etc/ld.so.conf.d/liberasurecode.conf"
 sudo ldconfig
-```
-
-Verify:
-```bash
-ls $HOME/.local/liberasurecode-install/lib/liberasurecode.so
-ls $HOME/.local/liberasurecode-install/include/erasurecode/erasurecode.h
 ```
 
 ### 3. brpc (from source, ~15 min)
@@ -107,225 +85,201 @@ git clone --depth 1 https://github.com/apache/brpc.git /tmp/brpc
 cd /tmp/brpc
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-sudo cmake --install build
-sudo ldconfig
+sudo cmake --install build && sudo ldconfig
 ```
 
-Verify:
-```bash
-ls /usr/local/lib/libbrpc.a
-ls /usr/local/include/brpc/server.h
-```
-
-### 4. Build TShard-RAFT
+### 4. Build
 
 ```bash
-cd TShard-RAFT
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-bash scripts/stage_artifacts.sh   # copy binaries + libs where the runners expect them
+bash scripts/stage_artifacts.sh   # binaries + all ldd .so -> scripts/ and scripts/libs/
+bash scripts/verify_artifact.sh
 ```
 
-Build outputs:
 | Binary | Build path | Staged to |
 |--------|------------|-----------|
 | `transaction_server` | `build/benchmark/transaction_server` | `scripts/transaction_server` |
+| `transaction_server_ahlref` | `build/benchmark/transaction_server_ahlref` | `scripts/transaction_server_ahlref` |
 | `transaction_client` | `build/benchmark/transaction_client` | `scripts/transaction_client` |
 | `braft_cli` | `build/tools/braft_cli` | `scripts/bin/braft_cli` |
 
-`stage_artifacts.sh` is idempotent. `sync_nodes.sh`, `run_latency_tps.sh` and
-`run_varying_batchsize.sh` call it automatically when the staged copies are
-missing.
+## Running Experiments
 
-## Running a Local Experiment
-
-### Quick Smoke Test
+### Local smoke test
 
 ```bash
 bash run_local.sh 3 3 30
 ```
 
-This starts 3 shards × 3 nodes = 9 server processes plus a benchmark client
-on `127.0.0.1`. Runtime: 30 seconds.
-
-### Expected Output
+Expected tail of `client.log`:
 
 ```
-=== TShard-RAFT Local Experiment ===
-    Shards: 3, Nodes/Shard: 3, Duration: 30s
-...
-Waiting for leader election (up to 40s, election_timeout_ms=5000)...
-  all 3 shards have a leader after 7s
-Starting benchmark client...
-Running 30s... (Client PID=12346)
-
-=== Done ===
---- Server logs ---
-  Shard1_node0:  5234 lines
-  Shard1_node1:  4891 lines
-  Shard1_node2: 20182 lines     ← leader (most log output)
-  ...
---- Client output (last 20 lines) ---
-I1124 ... [MEASURE t=30s] in_flight=187 tps_1s=997 avg_tps=998 latency_avg=11400us p50=11020us p99=21050us
+[MEASURE t=30s] in_flight=187 tps_1s=997 avg_tps=998 latency_avg=11400us p50=11020us p99=21050us
 ```
 
-Per-second client throughput comes from the `[MEASURE t=Ns]` lines (that is what
-`scripts/append_csv.py` parses). On a clean shutdown the client also prints a
-multi-line `FINAL REPORT` banner with the same numbers in µs.
-
-### Inspecting Results
+### Distributed runs
 
 ```bash
-# Per-node log sizes (leader has 3-4× more lines)
-wc -l /tmp/teeshard_runtime/Shard*_node*/server.log
-
-# E2E cross-shard latency (paper's key metric)
-grep "E2E-Latency" /tmp/teeshard_runtime/Shard1_node*/server.log | tail -5
-
-# Client final report
-tail -20 /tmp/teeshard_runtime/client.log
-
-# Raft leader election
-grep -i "elect\|leader\|vote" /tmp/teeshard_runtime/Shard1_node0/server.log | tail -5
-
-# Block production stats
-grep "max_items\|block_interval\|Server Stat" /tmp/teeshard_runtime/Shard1_node0/server.log | tail -5
+cd scripts
+cp cluster_secrets.env.example cluster_secrets.env   # fill HOSTS_CSV / KEY_FILE
+bash sync_nodes.sh
+bash cluster_experiment_auto.sh cluster_experiment.env
+python3 analysis/plot_tps_latency.py --csv runtime_stats/experiment_results.csv
 ```
 
-### Key Runtime Flags
+Worker nodes only need `rsync`/`python3`: the binaries are shipped together with
+their shared libraries in `scripts/libs/`, and the runners put that directory on
+`LD_LIBRARY_PATH`. `bash scripts/deployment/init.sh runtime` provisions a node
+accordingly.
+
+### Experiment matrix
+
+| Experiment | Entry point |
+|---|---|
+| Main latency/TPS matrix | `scripts/cluster_experiment_auto.sh scripts/cluster_experiment.env` |
+| TPS–latency sweep | `scripts/run_latency_tps.sh` |
+| Batch-size sweep | `scripts/run_varying_batchsize.sh` |
+| Scalability (LAN/WAN) | `scripts/scalability/{LAN,WAN}/run_{tps_latency,batchsize,payload,varying_nodes}_{sgx,nonsgx}.sh` |
+| Cross-shard ratio | `scripts/cross_shard/run_cross_shard.sh` |
+| EC / SGX overhead | `scripts/overhead/WAN/run_{ec,ec_shardsize,sgx,sgx_shardsize}.sh` |
+| EC shard recovery | `scripts/fault_inject/WAN/run_shard_recovery.sh` |
+| Single model | `scripts/standalone/run_{default,gearbox,ahl}.sh` |
+
+`_sgx` runners group TEEShard + AHL (TEE models); `_nonsgx` runners run Gearbox.
+
+Model selection:
+
+```bash
+# TEEShard + Gearbox (quorum) + AHL (shard sizing)
+MODEL_LIST=default,gearbox,ahl bash scripts/cluster_experiment_auto.sh
+
+# AHL with the reference committee (adds transaction_server_ahlref + RefC group)
+MODEL_LIST=ahl_ref AHL_REF_NODE_COUNT=20 \
+    bash scripts/cluster_experiment_auto.sh scripts/cluster_experiment.env
+```
+
+## TDX (TEE) Build
+
+The TDX chain builds the same sources on an Alibaba Cloud Linux 3 guest, with
+brpc compiled **without glog** (the installed brpc must not define glog flags).
+
+```bash
+# 1. prepare the guest (dnf packages)
+ssh root@<TDX_IP> bash scripts/deployment_tdx/init_tdx.sh
+
+# 2. controller: package sources + liberasurecode, build on the guest, recover
+bash scripts/deployment_tdx/package_and_build_on_tdx.sh <TDX_IP>
+#    -> scripts/tdx_binaries/libs/{transaction_server,transaction_server_ahlref,...}
+
+# 3. distribute to the TDX nodes
+BIN_DIR=scripts/tdx_binaries bash scripts/sync_nodes_tdx.sh
+```
+
+`package_and_build_on_tdx.sh` accepts `BRPC_SRC` (default `~/brpc`), `EC_PREFIX`
+and `TDX_BIN_DIR` overrides. The guest layout is `/root/braft`; the CMakeLists
+expose `-DBRAFT_SRC_DIR` / `-DBRAFT_LIB` if a different layout is required.
+
+## Key Runtime Flags
 
 | Flag | Description | Default |
 |------|-------------|---------|
 | `-enable_ec` | Enable erasure coding (chunks are distributed before the block is proposed) | `false` |
 | `-EC_K` / `-EC_M` | Erasure coding data / parity shards | `2` / `1` |
-| `-ec_distribute_timeout_ms` | How long the EC barrier waits for K holder ACKs before dropping the block | `2000` |
-| `-ec_bound_block_inflight` | Allow at most one block in flight while EC is on, so the chunk key (block height) is unique | `true` |
-| `-recover_from_ec` | On startup, rebuild this shard from EC chunks on other shards before joining Raft | `false` |
+| `-ec_distribute_timeout_ms` | EC barrier wait for K holder ACKs | `2000` |
+| `-ec_bound_block_inflight` | Allow at most one block in flight while EC is on | `true` |
+| `-recover_from_ec` | On startup, rebuild this shard from EC chunks before joining Raft | `false` |
+| `-gearbox_quorum_ratio` | Gearbox log-commit quorum, `q = floor(m*ratio)+1`; 0 = majority | `0` |
 | `-block_interval` | Block production interval (ms) | `5000` |
 | `-max_items_per_block` | Max transactions/items per block | `2000` |
-| `-saturate_blocks_for_tps` | Pad every block to a full batch, so `Block_TPS` reflects saturated capacity | `false` |
-| `-saturate_block_max_inflight` | Max uncommitted blocks in saturation mode | `2` |
-| `-saturate_block_pad_payload_bytes` | Payload per padding tx (set to `-payload_size` for faithful block size) | `512` |
+| `-saturate_blocks_for_tps` | Pad every block to a full batch and gate production on commit | `false` |
+| `-saturate_block_max_inflight` | Max uncommitted saturated blocks | `2` |
 | `-election_timeout_ms` | Raft leader election timeout (ms) | `1000` |
-| `-raft_disable_pre_vote` | Skip the pre-vote phase (saves one RTT, allows term inflation on partitions) | `false` |
 | `-two_pc_rpc_timeout_ms` | 2PC prepare/commit/abort RPC timeout (ms) | `2000` |
-| `-two_pc_retry_backoff_us` | Backoff after a transient 2PC RPC failure (µs) | `2000` |
-| `-hot_map_reserve` | Reserved buckets for the benchmark's hot maps | `262144` |
+| `-ref_conf` | RefC raft configuration string (`ip:port:0,...`), empty disables RefC | `""` |
+| `-ref_group` | Reference committee group id | `RefC` |
+| `-is_ref_committee` | Run this node as a RefC member | `false` |
+| `-ref_ack_timeout_ms` | How long R waits for the tx-committee's commit ack | `2000` |
+| `-ref_debug` | Emit `[Ref-DBG]` per-transaction timing on R | `false` |
 
-Client-side flags: `-target_qps` (default `100000`), `-thread_num` (`50`),
-`-cross_shard_ratio` (`0`), `-payload_size` (`0`), `-direct_peer_mode`
-(`false`), `-leader_discovery_timeout_ms` (`1000`),
-`-leader_discovery_backoff_ms` (`1000`).
+## Results
 
-## Running Distributed Experiments
+`scripts/append_csv.py` writes one row per run into
+`runtime_stats/experiment_results.csv`. Columns include `Real_TPS`,
+`Client_Avg_TPS`, `Block_TPS`, `P90_Latency_ms`, the cross-shard phase
+breakdown (`Coord_RPC_ms` … `Com_Cons_ms`), `EC_Encode_ms`, `EC_Elapsed_ms`
+and `Raft_Quorum_ms`. `append_csv_cross_ratio.py` additionally splits
+`P90_Intra_ms` / `P90_Cross_ms`.
 
-Multi-machine experiments use the scripts in `scripts/`. See
-[`scripts/README.md`](scripts/README.md) for the full pipeline.
-
-Quick overview:
-```bash
-cd scripts
-# 1. Configure secrets (never commit!)
-cp cluster_secrets.env.example cluster_secrets.env
-vim cluster_secrets.env   # HOSTS_CSV, KEY_FILE, REMOTE_USER
-
-# 2. Edit experiment parameters
-vim cluster_experiment.env
-
-# 3. Sync binaries to remote nodes (auto-stages from ../build if needed)
-bash sync_nodes.sh
-
-# 4. Run the experiment matrix
-bash cluster_experiment_auto.sh cluster_experiment.env
-
-# 5. Plot results (needs pandas + matplotlib)
-python3 -m pip install pandas matplotlib
-python3 analysis/plot_tps_latency.py --csv runtime_stats/experiment_results.csv
-```
+`Block_TPS` counts blocks by `BlockHeader.timestamp` (`BLOCK_COMMITTED ... ts=`),
+which is unique per block; commit-slot `height` is only a fallback for older
+binaries. Set `BLOCK_TPS_CEILING=1` in the runner environment to measure the
+saturated capacity ceiling instead of the offered load.
 
 ## Repository Structure
 
 ```
 TShard-RAFT/
-├── src/braft/              Modified braft consensus core (31 .cpp/.h files)
-│   ├── block_producer.*    Transaction batching and block creation
-│   ├── transaction_coordinator.*  2PC cross-shard coordination
-│   ├── ec_manager.*        Erasure coding for BFT replication
-│   ├── node.*              Raft node with TEEShard extensions
-│   ├── ballot.*            Raft ballot and leader election
-│   └── *.proto             Protobuf definitions (raft, local_storage, etc.)
-├── benchmark/              Transaction benchmark
-│   ├── server.cpp          TEEShard server (also serves Gearbox/AHL modes)
-│   ├── client.cpp          Workload generator with cross-shard transactions
-│   └── transaction.proto   Benchmark-specific protobuf
-├── scripts/                Experiment orchestration and analysis
-│   ├── cluster_experiment_auto.sh   Main experiment runner
-│   ├── cluster_experiment.env       Experiment parameter matrix
-│   ├── cluster_secrets.env.example  Secrets template (copy & fill in)
-│   ├── sync_nodes.sh                Binary distribution to remote nodes
-│   └── analysis/                    Plotting and data analysis scripts
-├── tools/                  braft_cli administration tool
-├── test/                   Unit tests (GoogleTest, optional)
-├── docs/                   Paper PDFs
-├── run_local.sh            Single-machine local experiment runner
-├── setup.sh                One-shot dependency installer + build
-├── CMakeLists.txt          Top-level CMake build
-└── CLAUDE.md               AI-assisted development guide
+├── src/braft/                  Modified braft consensus core
+│   ├── block_producer.*        Batching, EC barrier, saturation
+│   ├── transaction_coordinator.*  2PC across shards
+│   ├── ec_manager.*            Erasure coding + shard reconstruction
+│   ├── ballot.*, ballot_box.cpp    Gearbox quorum
+│   └── node.*                  Deferred start / recovery wiring
+├── benchmark/                  Transaction benchmark
+│   ├── server.cpp              TEEShard server (also Gearbox/AHL sizing)
+│   ├── server_ahlref.cpp       AHL reference committee server
+│   ├── ref_committee.*         RefC transport
+│   ├── client.cpp              Workload generator
+│   └── transaction.proto       Benchmark protobuf (incl. Ref* messages)
+├── scripts/
+│   ├── cluster_experiment_auto.sh / cluster_experiement.sh / .env
+│   ├── sync_nodes.sh, sync_nodes_tdx.sh, stage_artifacts.sh
+│   ├── verify_artifact.sh      syntax + parser + binary/symbol checks
+│   ├── append_csv*.py          measurement aggregation
+│   ├── scalability/            LAN/WAN matrix runners
+│   ├── cross_shard/            cross-shard ratio experiments
+│   ├── overhead/               EC / TEE overhead experiments
+│   ├── fault_inject/WAN/       shard crash + EC recovery
+│   ├── deployment/             Aliyun ECS helpers, node init
+│   ├── deployment_tdx/         TDX build chain
+│   └── dev/                    canonical-source sync helper
+├── tools/                      braft_cli administration tool
+├── test/                       Unit tests (GoogleTest, optional)
+├── docs/                       Papers
+├── run_local.sh                Single-machine experiment
+├── setup.sh                    One-shot dependency installer + build
+└── CMakeLists.txt              Non-TEE build
 ```
 
 ## Troubleshooting
 
-### Build Errors
-
 | Symptom | Fix |
 |---------|-----|
+| `liberasurecode.so.1: cannot open shared object file` | `bash setup.sh deps` (registers ldconfig) or use the staged `scripts/libs/` |
 | `gflags/gflags.h: No such file` | `sudo apt-get install libgflags-dev` |
 | `glog/logging.h: No such file` | `sudo apt-get install libgoogle-glog-dev` |
-| `leveldb/db.h: No such file` | `sudo apt-get install libleveldb-dev` |
-| `brpc/server.h: No such file` | Build brpc from source (see step 3) |
-| `erasurecode/erasurecode.h: No such file` | Run the symlink fix in step 2 |
-| `PROTOBUF_NAMESPACE_ID redefinition` | protobuf ≥ 3.21 defines these; remove custom defines |
-
-### Runtime Errors
-
-| Symptom | Fix |
-|---------|-----|
-| `nohup: failed to run command` | Build directory path is wrong: `BUILD_DIR` must be `build/benchmark` |
-| No server log output | Check `build/benchmark/transaction_server` exists; run without `nohup` to see errors |
+| `brpc/server.h: No such file` | Build brpc from source and `sudo cmake --install build` |
+| Undefined `absl::*` symbols | Install `libabsl-dev`; CMake links it automatically when found |
+| `flag 'v' defined more than once` | The brpc in use was built WITH glog; rebuild it `-DWITH_GLOG=OFF` (TDX flow does this) |
+| No server log output | Check `scripts/transaction_server` exists; run without `nohup` to see errors |
 | Client timeout / no TPS | Increase `-election_timeout_ms` or wait longer for leader election |
-
-## Dependencies
-
-| Dependency | Version | Source |
-|-----------|---------|--------|
-| brpc | 1.x (HEAD) | Source build required |
-| protobuf | ≥ 3.15 | `apt-get install libprotobuf-dev` |
-| gflags | any | `apt-get install libgflags-dev` |
-| glog | ≥ 0.6 | `apt-get install libgoogle-glog-dev` |
-| LevelDB | any | `apt-get install libleveldb-dev` |
-| OpenSSL | any | `apt-get install libssl-dev` |
-| liberasurecode | 1.x (HEAD) | Source build required |
-
-**Why source builds?** brpc and liberasurecode are fast-moving projects where
-distro packages are often stale or missing. Building from source takes ~17 minutes
-total and guarantees API compatibility.
 
 ## Platform Support
 
-- **Ubuntu 22.04 LTS**: ✅ Full support (primary development platform)
-- **Ubuntu 24.04 LTS**: ✅ Full support
-- **Debian 12**: ✅ Should work (not regularly tested)
-- **macOS**: ❌ Not supported (braft uses Linux-specific APIs)
-- **Windows**: ❌ Not supported (requires Linux)
+- **Ubuntu 22.04 / 24.04**: full support (CI covers both)
+- **Alibaba Cloud Linux 3 (TDX guest)**: TDX build chain
+- **macOS / Windows**: not supported (Linux-specific APIs; the workspace only
+  performs static checks)
 
 ## License
 
-This project is licensed under the Apache License 2.0 — see [LICENSE](LICENSE) for details.
+Apache License 2.0 — see [LICENSE](LICENSE).
 
 The original braft code is Copyright (c) 2017 Baidu, Inc.
 
 ## Acknowledgments
 
-- [braft](https://github.com/baidu/braft) by Baidu — industrial-grade C++ RAFT library
-- [brpc](https://github.com/apache/brpc) by Apache — high-performance RPC framework
-- [liberasurecode](https://github.com/openstack/liberasurecode) — erasure coding library
+- [braft](https://github.com/baidu/braft) by Baidu
+- [brpc](https://github.com/apache/brpc) by Apache
+- [liberasurecode](https://github.com/openstack/liberasurecode)
