@@ -83,7 +83,7 @@ MEASURE_PER_SEC_RE = re.compile(
 )
 BLOCK_COMMITTED_RE = re.compile(
     r"BLOCK_COMMITTED shard=(\S+) height=(\d+) txs=(\d+) prepares=(\d+) "
-    r"commits=(\d+) aborts=(\d+) total_items=(\d+)"
+    r"commits=(\d+) aborts=(\d+) total_items=(\d+)(?: ts=(\d+))?"
 )
 # KRONOS_ROUND_RE and KRONOS_ADAPTER_ROUND_RE removed: Kronos C++ and
 # KronosAdapter now emit BLOCK_COMMITTED lines, so the unified
@@ -423,7 +423,13 @@ def collect_metrics(shards: int, duration_s: int, warmup_s: int, client_log: Pat
                     continue
                 shard_name = bm.group(1)
                 height = int(bm.group(2))
-                block_key = (shard_name, height)
+                # The per-block identity is BlockHeader.timestamp (`ts=`), which
+                # is assigned once at block build time. `height` is the commit
+                # slot: every block produced inside one commit window shares it,
+                # so deduplicating by height counts commit windows, not blocks.
+                # Older binaries that do not log ts= fall back to height.
+                ts = bm.group(8)
+                block_key = (shard_name, int(ts)) if ts else (shard_name, height)
                 if block_key in seen_blocks:
                     continue
                 seen_blocks.add(block_key)

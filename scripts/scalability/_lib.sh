@@ -221,6 +221,14 @@ run_one_model() {
     # payload sweep shows NO Block_TPS change. Append per-call into a LOCAL copy so
     # each payload value applies and does not accumulate across the pl loop.
     local effective_extra_args="${SERVER_EXTRA_ARGS:-}"
+    # [Block-TPS ceiling] BLOCK_TPS_CEILING=1 injects saturation mode: blocks are
+    # padded to a full batch and production is gated by commit, so Block_TPS
+    # (= real block count x batch) becomes a load-independent capacity ceiling.
+    # Default 0 = unchanged. The substring test carries no leading '-' so an
+    # already-saturated argument list is never double-applied.
+    if [ "${BLOCK_TPS_CEILING:-0}" = "1" ] && [[ "${effective_extra_args}" != *"saturate_blocks_for_tps"* ]]; then
+        effective_extra_args="${effective_extra_args} -saturate_blocks_for_tps=true"
+    fi
     if [[ "${effective_extra_args}" == *"-saturate_blocks_for_tps"* ]]; then
         effective_extra_args="${effective_extra_args} -saturate_block_pad_payload_bytes=${pl}"
     fi

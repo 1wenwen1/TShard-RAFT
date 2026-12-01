@@ -1,0 +1,82 @@
+#!/bin/bash
+# ============================================================================
+# scalability/WAN/run_batchsize_sgx.sh
+# 同 scalability/LAN/run_batchsize_sgx.sh, WAN 环境 (TC netem 100ms)
+# 拓扑: 由 scalability/model_config.env 定义
+# 输出: runtime_stats/scalability/WAN/batchsize.csv
+# ============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCALABILITY_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+LIB="${SCALABILITY_DIR}/_lib.sh"
+source "${LIB}"
+
+ROOT_DIR="$(cd "${SCALABILITY_DIR}/.." && pwd)"
+RUNNER="${ROOT_DIR}/cluster_experiement.sh"
+APPEND_CSV="${ROOT_DIR}/append_csv.py"
+
+MODELS=("default" "ahl")
+MODEL_SHARDS=( "${TEESHARD_SHARD_NUM:-25}"   "${AHL_SHARD_NUM:-8}" )
+MODEL_REPLICAS=( "${TEESHARD_REPLICAS:-40}" "${AHL_REPLICAS:-125}" )
+MODEL_SAT_QPS=( "${TEESHARD_SAT_QPS_WAN:-800}" "${AHL_SAT_QPS_WAN:-800}" )
+MODEL_BINS=("transaction_server" "transaction_server")
+MODEL_CLIENT_ARGS=("" "")
+MODEL_FORCE_LEADER=("true" "true")
+BATCH_SIZES="200,400,600"
+
+CROSS_RATIO="${CROSS_RATIO:-0}"
+PAYLOAD_SIZE="${PAYLOAD_SIZE:-512}"
+DURATION_SEC="${DURATION_SEC:-10}"
+WARMUP_S="${WARMUP_S:-5}"
+TARGET_QPS_IS_PER_SHARD=true
+WAN_DELAY_MS=100
+WAN_USE_TC="${WAN_USE_TC:-true}"
+
+HOSTS_CSV="${HOSTS_CSV:-}"
+REMOTE_USER="${REMOTE_USER:-root}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/root/braft/example/transaction}"
+LOCAL_WORK_DIR="${LOCAL_WORK_DIR:-${ROOT_DIR}}"
+CLI_BIN="${CLI_BIN:-${ROOT_DIR}/bin/braft_cli}"
+KEY_FILE="${KEY_FILE:-${ROOT_DIR}/TShard.pem}"
+
+RESULTS_DIR="${RESULTS_DIR:-${ROOT_DIR}/runtime_stats/scalability/WAN}"
+RESULTS_CSV="${RESULTS_DIR}/batchsize.csv"
+DEBUG_DIR="${RESULTS_DIR}/debug"
+
+[ -f "${RUNNER}" ] || { echo "[error] runner not found: ${RUNNER}"; exit 1; }
+[ -f "${APPEND_CSV}" ] || { echo "[error] append_csv not found: ${APPEND_CSV}"; exit 1; }
+[ -z "${HOSTS_CSV}" ] && {
+    for f in "${ROOT_DIR}/deployment_tdx/priv_ip.txt" "${ROOT_DIR}/deployment/priv_ip.txt" "${ROOT_DIR}/deployment/ip.txt" "${ROOT_DIR}/ip.txt"; do
+        [ -s "$f" ] && { HOSTS_CSV="$(paste -sd ',' "$f")"; echo "[auto] HOSTS_CSV=${HOSTS_CSV}"; break; }
+    done
+}
+[ -z "${HOSTS_CSV}" ] && { echo "[error] HOSTS_CSV is empty"; exit 1; }
+
+mkdir -p "${DEBUG_DIR}"
+RESET_RESULTS="${RESET_RESULTS:-true}"
+init_csv "${RESULTS_CSV}" "${RESET_RESULTS}"
+
+apply_wan_netem
+trap clear_wan_netem EXIT
+
+split_csv "${BATCH_SIZES}" _batches
+
+echo "============================================================"
+echo "=== Scalability WAN Batchsize — TEEShard + AHL ==="
+echo "WAN_DELAY_MS=${WAN_DELAY_MS}  batches: ${BATCH_SIZES}"
+echo "TEEShard: ${TEESHARD_SHARD_NUM}×${TEESHARD_REPLICAS}  sat_qps=${TEESHARD_SAT_QPS_WAN}/shard"
+echo "AHL:      ${AHL_SHARD_NUM}×${AHL_REPLICAS}       sat_qps=${AHL_SAT_QPS_WAN}/shard"
+echo "csv: ${RESULTS_CSV}"
+echo "============================================================"
+
+for idx in "${!MODELS[@]}"; do
+    model="${MODELS[$idx]}"; s="${MODEL_SHARDS[$idx]}"; r="${MODEL_REPLICAS[$idx]}"; sat_qps="${MODEL_SAT_QPS[$idx]}"
+    MODEL_NAME="${model}"; SERVER_BIN="${MODEL_BINS[$idx]}";
+    CLIENT_EXTRA_ARGS="${MODEL_CLIENT_ARGS[$idx]}"; FORCE_DISTRIBUTED_LEADER="${MODEL_FORCE_LEADER[$idx]}"; MODEL_PARAMS_PREFIX=""
+    for b in "${_batches[@]}"; do
+        run_one_model "${model}" "${s}" "${r}" "${sat_qps}" "${b}" "${PAYLOAD_SIZE}" "${CROSS_RATIO}"
+    done
+done
+
+echo "=== WAN batchsize sweep done. CSV: ${RESULTS_CSV} ==="

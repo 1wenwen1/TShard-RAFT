@@ -48,6 +48,63 @@ python3 plot_latency_pie.py
 | `append_csv.py` | Aggregate per-run measurements into `experiment_results.csv` (includes `Block_TPS`, `EC_Encode_ms`, `EC_Elapsed_ms`, `Raft_Quorum_ms`) |
 | `scalability/_lib.sh` | Shared `run_one_model()` helper used by the fault-injection runners |
 
+### Model Variants
+
+All models share one `transaction_server` binary except AHL-RefC.
+
+| Model | Runner knob | Meaning |
+|---|---|---|
+| `default` | `MODEL_LIST=default` | TEEShard: 5x20 classic / 25x40 at 1000 nodes |
+| `gearbox` | `GEARBOX_QUORUM_RATIO=0.8` | same binary, log-commit quorum `q=floor(m*0.8)+1`, elections unchanged |
+| `ahl` | `AHL_SHARD_NUM/AHL_REPLICA_NUM` | AHL **shard sizing only** (no reference committee) |
+| `ahl_ref` | `AHL_REF_*` | real AHL reference committee (`transaction_server_ahlref`, group `RefC`) |
+
+### Scalability Matrix
+
+`scalability/{LAN,WAN}/run_{tps_latency,batchsize,payload,varying_nodes}_{sgx,nonsgx}.sh`
+— `_sgx` groups TEEShard + AHL (TEE models); `_nonsgx` runs Gearbox. Topology
+defaults come from `scalability/model_config.env`.
+
+### Cross-Shard Ratio
+
+| Script | Description |
+|---|---|
+| `cross_shard/run_cross_shard.sh` | sweep `CROSS_RATIO` for TEEShard/AHL |
+| `cross_shard/WAN/run.sh` | single WAN cross-shard run |
+| `cross_shard/WAN/run_ahlref.sh` | cross-shard against the AHL reference committee |
+| `cross_shard/WAN/run_shardsize.sh` | shard-size sensitivity |
+| `cross_shard/plot_cross_shard.py` | plot intra vs cross latency |
+
+### Overhead (EC / SGX)
+
+| Script | Description |
+|---|---|
+| `overhead/WAN/run_ec.sh` | EC on/off overhead |
+| `overhead/WAN/run_ec_shardsize.sh` | EC overhead vs shard size (`EC_MODE=off` disables) |
+| `overhead/WAN/run_sgx.sh`, `run_sgx_shardsize.sh` | TEE model overhead |
+| `overhead/plot_overhead_ec.py`, `plot_overhead_sgx.py` | plots |
+
+### Standalone Single-Model Runs
+
+`standalone/run_default.sh`, `run_gearbox.sh`, `run_ahl.sh` — one model, one CSV.
+
+### TDX (TEE) Build
+
+| Script | Runs on | Description |
+|---|---|---|
+| `deployment_tdx/init_tdx.sh` | TDX guest | dnf packages only |
+| `deployment_tdx/package_and_build_on_tdx.sh <IP>` | controller | package, ship, build, recover into `scripts/tdx_binaries/` |
+| `deployment_tdx/build_on_tdx.sh` | TDX guest | two-stage libbraft + transaction build |
+| `sync_nodes_tdx.sh` | controller | distribute TDX binaries + `libs/` to the guests |
+
+### Verification / Development
+
+| Script | Description |
+|---|---|
+| `verify_artifact.sh` | syntax + parser self-test + binary/symbol checks (`--static` skips binaries) |
+| `dev/sync_from_canonical.sh` | copy the C++ tree from the sibling `braft_src` (decision D1); `--apply` writes |
+| `append_csv_cross_ratio.py` | parser that emits `P90_Intra_ms` + `P90_Cross_ms` |
+
 ### Fault Injection / Shard Recovery
 
 `fault_inject/WAN/` holds the EC shard-recovery experiment (kill a whole shard,
@@ -78,7 +135,7 @@ chunks held by other shards).
 ### Deployment
 
 `deployment/` contains scripts for Aliyun ECS cloud deployment automation.
-`deployment/init.sh` provisions a node (apt packages + `setup.sh deps`); the
+`deployment/init.sh` provisions a node (`runtime` = rsync only, `deps` = full build deps); the
 SGX/DCAP stack is installed only if the vendor packages are present locally.
 All paths resolve relative to the script, so the deployment directory can live
 anywhere.
