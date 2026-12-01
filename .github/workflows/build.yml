@@ -1,0 +1,32 @@
+name: build
+
+on:
+  push:
+    branches: [main, paper]
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (liberasurecode + brpc)
+        run: bash setup.sh deps
+
+      - name: Build TShard-RAFT and stage artifacts
+        run: bash setup.sh build
+
+      - name: Verify artifact
+        run: bash scripts/verify_artifact.sh
+
+      - name: Local smoke test (3 shards x 3 nodes, 20s)
+        run: |
+          bash run_local.sh 3 3 20
+          grep -m1 "MEASURE" /tmp/teeshard_runtime/client.log

@@ -29,6 +29,8 @@ install_deps() {
         libgflags-dev \
         libgoogle-glog-dev \
         libleveldb-dev \
+        libabsl-dev \
+        rsync \
         python3 \
         python3-pip
 
@@ -90,6 +92,12 @@ build_tshard() {
     # libs) next to them, not under build/. Stage a copy so `bash sync_nodes.sh`
     # and `bash run_latency_tps.sh` work straight after a build.
     bash "${SCRIPT_DIR}/scripts/stage_artifacts.sh"
+    echo ""
+    if [ -x "${SCRIPT_DIR}/scripts/verify_artifact.sh" ]; then
+        echo "=== Verifying staged artifacts ==="
+        bash "${SCRIPT_DIR}/scripts/verify_artifact.sh" || \
+            echo "[warn] verify_artifact.sh reported problems; see messages above" >&2
+    fi
     echo ""
     echo "Run local test:  bash run_local.sh 3 3 30"
 }

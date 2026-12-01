@@ -10,6 +10,8 @@
 #   scripts/transaction_client
 #   scripts/bin/braft_cli
 #   scripts/libs/liberasurecode.so*     (needed by every binary)
+#   scripts/libs/*.so*                  (all ldd dependencies, so nodes do not
+#                                        have to compile brpc/erasurecode)
 #
 # `cmake --build` writes them to build/{benchmark,tools}/ instead, so this
 # script copies them across. It is idempotent and safe to re-run; missing
@@ -58,6 +60,38 @@ if [ -d "${EC_PREFIX}/lib" ]; then
     fi
 else
     echo "[stage][warn] ${EC_PREFIX}/lib not found; run: bash setup.sh deps" >&2
+fi
+
+# ---- Runtime shared libraries (ldd) ---------------------------------------
+# The experiment nodes receive the binaries plus a self-contained libs/ dir.
+# Without this, a node needs the full apt/liberasurecode/brpc stack installed.
+# System libraries (libc/libm/libstdc++/...) are intentionally NOT shipped:
+# a controller-built glibc may not match the node's and would break the ABI.
+collect_ldd() {
+    local bin=$1
+    [ -x "${bin}" ] || return 0
+    command -v ldd >/dev/null 2>&1 || return 0
+    ldd "${bin}" 2>/dev/null \
+        | sed -n 's/.*=> \(\/.*\) (0x.*/\1/p; s/^[[:space:]]*\(\/[^ ]*\.so[^ ]*\) (0x.*/\1/p' \
+        | while read -r lib; do
+        [ -n "${lib}" ] || continue
+        [ -f "${lib}" ] || continue
+        case "$(basename "${lib}")" in
+            libc.so*|libm.so*|libmvec.so*|libpthread.so*|libdl.so*|librt.so*|libstdc++.so*|libgcc_s.so*|ld-linux*|libresolv.so*|libnss_*|libutil.so*|libcrypt.so*)
+                continue ;;
+        esac
+        cp -af "${lib}" "${SCRIPT_DIR}/libs/" && echo "[stage] runtime lib $(basename "${lib}")"
+    done
+}
+
+collect_ldd "${SCRIPT_DIR}/transaction_server"
+collect_ldd "${SCRIPT_DIR}/transaction_client"
+
+# liberasurecode loads its backend plugins with dlopen(), so ldd cannot see
+# them; ship the backend directory explicitly when it exists.
+if [ -d "${EC_PREFIX}/lib/liberasurecode" ]; then
+    cp -a "${EC_PREFIX}/lib/liberasurecode" "${SCRIPT_DIR}/libs/" 2>/dev/null || true
+    echo "[stage] liberasurecode backends -> ${SCRIPT_DIR}/libs/liberasurecode"
 fi
 
 if [ "${missing}" -gt 0 ]; then

@@ -25,6 +25,21 @@ set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 # ---- Dependencies (portable: works with apt, brew, vcpkg, or manual) -----------
 find_package(Protobuf REQUIRED)
 find_package(Threads REQUIRED)
+
+# protoc: prefer the imported target (Protobuf_PROTOC_EXECUTABLE is deprecated
+# since CMake 3.26 but still set by module-mode find_package on Ubuntu).
+if(TARGET protobuf::protoc)
+    set(BRAFT_PROTOC "$<TARGET_FILE:protobuf::protoc>")
+elseif(Protobuf_PROTOC_EXECUTABLE)
+    set(BRAFT_PROTOC "${Protobuf_PROTOC_EXECUTABLE}")
+else()
+    find_program(BRAFT_PROTOC protoc REQUIRED)
+endif()
+
+# protobuf >= 3.21 (Ubuntu 24.04) is built on Abseil. Module-mode
+# find_package(Protobuf) does not propagate those link dependencies, so pull
+# them in explicitly when the distro ships absl CMake config.
+find_package(absl CONFIG QUIET)
 find_package(OpenSSL REQUIRED)
 
 # gflags — many distributions ship libgflags without CMake config
@@ -125,11 +140,11 @@ foreach(PROTO ${BRAFT_PROTOS})
     list(APPEND PROTO_SRCS ${PROTO_SRC})
     add_custom_command(
         OUTPUT ${PROTO_SRC} ${PROTO_HDR}
-        COMMAND ${Protobuf_PROTOC_EXECUTABLE}
+        COMMAND ${BRAFT_PROTOC}
         --cpp_out=${CMAKE_CURRENT_BINARY_DIR}
         -I${PROJECT_SOURCE_DIR}/src
         ${PROTO}
-        DEPENDS ${PROTO} ${Protobuf_PROTOC_EXECUTABLE}
+        DEPENDS ${PROTO} ${BRAFT_PROTOC}
         COMMENT "Generating C++ code from ${PROTO}"
     )
 endforeach()
@@ -152,6 +167,19 @@ set(LINK_LIBS
 )
 if(ERASURECODE_LIBRARY)
     list(APPEND LINK_LIBS ${ERASURECODE_LIBRARY})
+endif()
+
+# Abseil libraries required by protobuf 3.21+ on Ubuntu 24.04. Guard each
+# target so older distros (no absl) keep building unchanged.
+if(absl_FOUND)
+    foreach(_absl_t
+            absl::log_internal_message absl::status absl::strings absl::base
+            absl::bits absl::synchronization absl::str_format_internal
+            absl::check absl::statusor)
+        if(TARGET ${_absl_t})
+            list(APPEND LINK_LIBS ${_absl_t})
+        endif()
+    endforeach()
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND LINK_LIBS rt)

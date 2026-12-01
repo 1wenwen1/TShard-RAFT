@@ -5,6 +5,9 @@
 # Usage (as root, on each machine):
 #   bash init.sh              # install build deps, then TShard-RAFT deps
 #   bash init.sh deps         # only the apt packages + setup.sh deps
+#   bash init.sh runtime      # runtime-only: rsync + python3 (no compiler);
+#                             # use this on nodes that receive the binaries and
+#                             # their .so bundle from the controller
 #   bash init.sh sgx          # additionally install the SGX stack (optional)
 #
 # The SGX/DCAP stack is OPTIONAL: TEEShard runs on both SGX and non-SGX/TDX
@@ -34,6 +37,14 @@ install_base() {
 install_tshard_deps() {
     log "installing liberasurecode + brpc (see setup.sh)"
     bash "${REPO_ROOT}/setup.sh" deps
+}
+
+# Nodes that receive scripts/libs/ from sync_nodes.sh need no compiler at all.
+install_runtime() {
+    log "installing runtime-only dependencies (rsync for sync_nodes.sh)"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y rsync python3 ca-certificates
 }
 
 install_sgx_optional() {
@@ -88,11 +99,14 @@ case "${STAGE}" in
         install_base
         install_tshard_deps
         ;;
+    runtime)
+        install_runtime
+        ;;
     sgx)
         install_sgx_optional
         ;;
     *)
-        echo "Usage: bash init.sh [all|deps|sgx]" >&2
+        echo "Usage: bash init.sh [all|deps|runtime|sgx]" >&2
         exit 1
         ;;
 esac
