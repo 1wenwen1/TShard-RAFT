@@ -1,0 +1,8 @@
+# Normalize line endings for files that must run on Linux.
+# Scripts with CRLF fail on Linux with "bad interpreter: /bin/bash^M".
+*.sh      text eol=lf
+*.py      text eol=lf
+*.env     text eol=lf
+*.example text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf

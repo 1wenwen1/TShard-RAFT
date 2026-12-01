@@ -1,0 +1,14 @@
+{
+  "region_id": "cn-hongkong",
+  "access_key_id": "YOUR_ACCESS_KEY_ID",
+  "access_key_secret": "YOUR_ACCESS_KEY_SECRET",
+  "instance_type": "ecs.g7.xlarge",
+  "instance_count": 50,
+  "image_id": "IMAGE_ID_FOR_WORKER_NODES",
+  "image_id2": "",
+  "security_group_id": "sg-XXXXXXXX",
+  "instance_name_prefix": "teeshard",
+  "key_pair_name": "TShard",
+  "vpc_id": "vpc-XXXXXXXX",
+  "vswitch_id": "vsw-XXXXXXXX"
+}
