@@ -121,9 +121,12 @@ mkdir -p "${BR}/build_tdx_tx"
 cp /root/CMakeLists_tdx.txt "${BR}/build_tdx_tx/CMakeLists.txt"
 ln -sf "${BR}/example/transaction/transaction.proto" "${BR}/build_tdx_tx/"
 ln -sf "${BR}/example/transaction/client.cpp" "${BR}/build_tdx_tx/"
+ln -sf "${BR}/example/transaction/ref_committee.h" "${BR}/build_tdx_tx/"
+ln -sf "${BR}/example/transaction/ref_committee.cpp" "${BR}/build_tdx_tx/"
 # server.cpp is a real COPY (not symlink) so the glog patch below does not write
 # through to the source tree at example/transaction/server.cpp.
 cp -f "${BR}/example/transaction/server.cpp" "${BR}/build_tdx_tx/server.cpp"
+cp -f "${BR}/example/transaction/server_ahlref.cpp" "${BR}/build_tdx_tx/server_ahlref.cpp"
 
 # Append proto include dir after the /root/braft/src line.
 sed -i "/include_directories(\/root\/braft\/src)/a include_directories(${BR}/build_tdx_libbraft)" \
@@ -137,15 +140,17 @@ cmake -S . -B . -DCMAKE_BUILD_TYPE=Release
 # WITHOUT-glog patch: server.cpp calls glog APIs that don't exist without glog.
 # Remove google::InitGoogleLogging + FLAGS_logtostderr (brpc inits its own logging).
 # Keep google::ParseCommandLineFlags — that is gflags, not glog.
-if grep -qE "InitGoogleLogging|FLAGS_logtostderr" "${BR}/build_tdx_tx/server.cpp"; then
-    echo "  [patch] without-glog: strip InitGoogleLogging + FLAGS_logtostderr..."
-    sed -i '/google::InitGoogleLogging(argv\[0\]);/d; /FLAGS_logtostderr = true;/d' \
-        "${BR}/build_tdx_tx/server.cpp"
-fi
+for srv in server.cpp server_ahlref.cpp; do
+    if grep -qE "InitGoogleLogging|FLAGS_logtostderr" "${BR}/build_tdx_tx/${srv}"; then
+        echo "  [patch] without-glog: strip InitGoogleLogging + FLAGS_logtostderr from ${srv}..."
+        sed -i '/google::InitGoogleLogging(argv\[0\]);/d; /FLAGS_logtostderr = true;/d' \
+            "${BR}/build_tdx_tx/${srv}"
+    fi
+done
 
-cmake --build . -j"${J}" --target transaction_server transaction_client
+cmake --build . -j"${J}" --target transaction_server transaction_client transaction_server_ahlref
 
-for bin in transaction_server transaction_client; do
+for bin in transaction_server transaction_client transaction_server_ahlref; do
     [ -f "${BR}/build_tdx_tx/${bin}" ] || { echo "[FATAL] ${bin} missing"; exit 1; }
     echo "  [OK] ${bin}: $(stat -c%s "${BR}/build_tdx_tx/${bin}") bytes"
 done
@@ -162,7 +167,7 @@ echo "[4/4] Staging output to ${OUT}..."
 rm -rf "${OUT}"
 mkdir -p "${OUT}/libs/liberasurecode"
 
-for bin in transaction_server transaction_client; do
+for bin in transaction_server transaction_client transaction_server_ahlref; do
     cp "${BR}/build_tdx_tx/${bin}" "${OUT}/libs/"
     chmod +x "${OUT}/libs/${bin}"
 done

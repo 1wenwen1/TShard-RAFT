@@ -47,6 +47,7 @@ set(PROTO_SRC transaction.pb.cc)
 
 add_executable(transaction_client client.cpp ${PROTO_SRC})
 add_executable(transaction_server server.cpp ${PROTO_SRC})
+add_executable(transaction_server_ahlref server_ahlref.cpp ref_committee.cpp ${PROTO_SRC})
 
 set(COMMON_LIBS
     ${BRAFT_LIB}
@@ -64,6 +65,7 @@ set(COMMON_LIBS
 
 target_link_libraries(transaction_client ${COMMON_LIBS})
 target_link_libraries(transaction_server ${COMMON_LIBS})
+target_link_libraries(transaction_server_ahlref ${COMMON_LIBS})
 
 target_compile_definitions(transaction_server PRIVATE
     "PROTOBUF_NAMESPACE_OPEN=namespace google { namespace protobuf {"
@@ -71,6 +73,11 @@ target_compile_definitions(transaction_server PRIVATE
     "PROTOBUF_NAMESPACE_ID=google::protobuf"
 )
 target_compile_definitions(transaction_client PRIVATE
+    "PROTOBUF_NAMESPACE_OPEN=namespace google { namespace protobuf {"
+    "PROTOBUF_NAMESPACE_CLOSE=} }"
+    "PROTOBUF_NAMESPACE_ID=google::protobuf"
+)
+target_compile_definitions(transaction_server_ahlref PRIVATE
     "PROTOBUF_NAMESPACE_OPEN=namespace google { namespace protobuf {"
     "PROTOBUF_NAMESPACE_CLOSE=} }"
     "PROTOBUF_NAMESPACE_ID=google::protobuf"

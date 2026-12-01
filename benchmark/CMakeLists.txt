@@ -20,13 +20,15 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR})
 # not separate code paths or binaries.
 add_executable(transaction_client client.cpp ${PROTO_SRC} ${PROTO_HEADER})
 add_executable(transaction_server server.cpp ${PROTO_SRC} ${PROTO_HEADER})
+add_executable(transaction_server_ahlref server_ahlref.cpp ref_committee.cpp ${PROTO_SRC} ${PROTO_HEADER})
 
 # ---- Link --------------------------------------------------------------------
 target_link_libraries(transaction_client PRIVATE braft-static ${LINK_LIBS})
 target_link_libraries(transaction_server PRIVATE braft-static ${LINK_LIBS})
+target_link_libraries(transaction_server_ahlref PRIVATE braft-static ${LINK_LIBS})
 
 # ---- Defines -----------------------------------------------------------------
-foreach(TARGET_NAME transaction_client transaction_server)
+foreach(TARGET_NAME transaction_client transaction_server transaction_server_ahlref)
     target_include_directories(${TARGET_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}

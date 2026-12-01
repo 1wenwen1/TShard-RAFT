@@ -159,6 +159,7 @@ for s in "${SHARDS[@]}"; do
                     client_extra_args=""
                     params="None"
                     params_prefix=""
+                    ref_node_count=0
 
                     case "${model}" in
                         default|teeshard)
@@ -186,6 +187,21 @@ for s in "${SHARDS[@]}"; do
                             params_prefix="ec=false;ahl_shard_size_only=true"
                             current_ec="${AHL_ENABLE_EC:-false}"
                             ;;
+                        ahl_ref)
+                            # AHL with a BFT reference committee R (SIGMOD'19
+                            # Sec. 6.2), as opposed to `ahl`, which only mirrors
+                            # AHL's shard sizing.
+                            model_name="ahl_ref"
+                            current_s="${AHL_REF_SHARD_NUM:-8}"
+                            current_r="${AHL_REF_REPLICA_NUM:-125}"
+                            server_bin="${AHL_REF_SERVER_BIN:-transaction_server_ahlref}"
+                            server_extra_args=""
+                            current_ec="false"
+                            # R is a DEDICATED committee: data shards stay at
+                            # SHARD_NUM x NODE_PER_SHARD and RefC adds
+                            # ref_node_count replicas on top.
+                            ref_node_count="${AHL_REF_NODE_COUNT:-20}"
+                            ;;
                         *)
                             echo "[skip] unsupported model: ${model}"
                             continue
@@ -208,6 +224,13 @@ for s in "${SHARDS[@]}"; do
                                     current_s="$(choose_divisible_shards "${total_nodes}" "${AHL_TOTAL_NODE_SHARDS:-${AHL_SHARD_NUM:-2}}")"
                                 fi
                                 ;;
+                            ahl_ref)
+                                # total_nodes counts DATA nodes only; RefC's
+                                # ref_node_count replicas are additive.
+                                if [ "${CALCULATE_NODE_SHARDS:-false}" != "true" ]; then
+                                    current_s="$(choose_divisible_shards "${total_nodes}" "${AHL_REF_TOTAL_NODE_SHARDS:-${AHL_REF_SHARD_NUM:-8}}")"
+                                fi
+                                ;;
                         esac
                         if [ $((total_nodes % current_s)) -ne 0 ]; then
                             echo "[skip] model=${model_name} total_nodes=${total_nodes} is not divisible by shards=${current_s}"
@@ -216,6 +239,12 @@ for s in "${SHARDS[@]}"; do
                         current_r=$((total_nodes / current_s))
                     else
                         total_nodes=$((current_s * current_r))
+                    fi
+
+                    if [ "${model_name}" = "ahl_ref" ]; then
+                        # Built here so current_s/current_r are final after the
+                        # REPS_LIST_IS_TOTAL_NODES block may have rewritten them.
+                        params_prefix="ec=false;proto=ref_committee;ref_group=${AHL_REF_GROUP:-RefC};ref_nodes=${ref_node_count};data_nodes=$((current_s * current_r));total_logical_replicas=$((current_s * current_r + ref_node_count))"
                     fi
 
                     params="model_shards=${current_s};model_replicas=${current_r};total_nodes=${total_nodes}"
@@ -268,6 +297,9 @@ for s in "${SHARDS[@]}"; do
                         SERVER_BIN="${server_bin}" \
                         SERVER_EXTRA_ARGS="${server_extra_args}" \
                         CLIENT_EXTRA_ARGS="${client_extra_args}" \
+                        REF_NODE_COUNT="${ref_node_count}" \
+                        REF_GROUP="${AHL_REF_GROUP:-RefC}" \
+                        REF_DEBUG="${AHL_REF_DEBUG:-false}" \
                         ENABLE_EC="${current_ec}" \
                         EC_K="${EC_K}" \
                         EC_M="${EC_M}" \

@@ -58,6 +58,9 @@ cp -r "${REPO_ROOT}/src/braft" "${STAGE}/braft/src/"
 cp "${REPO_ROOT}/benchmark/server.cpp" \
    "${REPO_ROOT}/benchmark/client.cpp" \
    "${REPO_ROOT}/benchmark/transaction.proto" \
+   "${REPO_ROOT}/benchmark/server_ahlref.cpp" \
+   "${REPO_ROOT}/benchmark/ref_committee.h" \
+   "${REPO_ROOT}/benchmark/ref_committee.cpp" \
    "${STAGE}/braft/example/transaction/"
 tar czf /tmp/braft_tdx_build.tar.gz -C "${STAGE}" braft
 echo "  [OK] $(du -h /tmp/braft_tdx_build.tar.gz | cut -f1)"

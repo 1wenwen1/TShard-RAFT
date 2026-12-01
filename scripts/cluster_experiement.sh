@@ -16,6 +16,25 @@ SHARD_NUM=5
 NODE_PER_SHARD=20
 BASE_PORT=8100
 PORT_STRIDE=100
+
+# ==================== AHL reference committee (RefC) ====================
+# AHL runs one binary (transaction_server_ahlref) in two roles: the data shards
+# (Shard1..ShardN) and a dedicated BFT reference committee R (group "RefC").
+#
+# REF_NODE_COUNT=0 -- the default -- makes every RefC branch in this script
+# unreachable, so conf generation, the launch loops, the readiness checks and
+# log fetching stay byte-for-byte the pre-AHL behaviour for TEEShard, Gearbox
+# and Kronos. Nothing below may depend on RefC being on.
+REF_GROUP="${REF_GROUP:-RefC}"
+REF_NODE_COUNT="${REF_NODE_COUNT:-0}"
+REF_DEBUG="${REF_DEBUG:-false}"
+# RefC's ports start above every data-shard port. Shard N's highest port is
+# BASE_PORT + (SHARD_NUM-1)*PORT_STRIDE + NODE_PER_SHARD-1, so adding a full
+# NODE_PER_SHARD clears it even when PORT_STRIDE < NODE_PER_SHARD (which is the
+# case for the 1000-node 8x125 layout, where PORT_STRIDE=100 < 125).
+# 1000-node AHL: 8100 + 8*100 + 125 = 9025, clear of Shard8's 8924.
+REF_BASE_PORT="${REF_BASE_PORT:-$((BASE_PORT + SHARD_NUM * PORT_STRIDE + NODE_PER_SHARD))}"
+
 ACCOUNT_NUM=1000000
 DURATION_SEC=30
 CLIENT_THREAD_NUM=150
@@ -109,6 +128,18 @@ peer_host() {
     echo "${HOSTS[$host_index]}"
 }
 
+# RefC nodes round-robin over the same HOSTS list, offset past every data node
+# so the extra R procs spread across the fleet instead of stacking on the first
+# few boxes. With 1000 data nodes on 50 hosts this adds ceil(125/50)=3 procs to
+# some boxes (20 -> 23), which is the cost of R being a dedicated committee.
+ref_peer_host() {
+    local node_index=$1
+    local total_data=$((SHARD_NUM * NODE_PER_SHARD))
+    echo "${HOSTS[$(((total_data + node_index) % ${#HOSTS[@]}))]}"
+}
+
+ref_peer_port() { echo $((REF_BASE_PORT + $1)); }
+
 remote_exec_host() {
     local host=$1 cmd=$2
     if ! ssh -f -n -i "${KEY_FILE}" "${SSH_OPTS[@]}" "${REMOTE_USER}@${host}" "${cmd}" </dev/null >/dev/null 2>&1; then
@@ -196,6 +227,9 @@ wait_for_controller_connectivity() {
 
 echo "====================================================================="
 echo "=== Start Experiment: model=${MODEL_NAME:-default}, batch=${MAX_ITEMS}, shards=${SHARD_NUM}, replicas=${NODE_PER_SHARD}, payload=${PAYLOAD_SIZE}, TargetQPS=${TARGET_QPS} ==="
+if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+    echo "===   + RefC: group=${REF_GROUP} ref_nodes=${REF_NODE_COUNT} port_base=${REF_BASE_PORT} (total logical replicas=$((SHARD_NUM * NODE_PER_SHARD + REF_NODE_COUNT))) ==="
+fi
 echo "====================================================================="
 
 # [2026-06-11] Removed the stale `HOSTS < NODE_PER_SHARD -> error` assertion.
@@ -225,7 +259,28 @@ for ((s=1; s<=SHARD_NUM; s++)); do
     [ "$s" -gt 1 ] && ALL_CONF+=";"
     ALL_CONF+="${shard_name}:${SHARD_CONFS[$shard_name]}"
 done
+
+# RefC's own raft configuration. Deliberately NOT folded into ALL_CONF:
+#   * a data shard reads ALL_CONF to decide EC chunk placement, so R would
+#     receive EC chunks;
+#   * the client reads ALL_CONF to pick which groups to send user txs to, so R
+#     would receive user transactions.
+# R learns the data shards it must talk to from its own -all_conf, which is the
+# plain data-shard ALL_CONF above -- no second string is needed.
+REF_CONF=""
+if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+    for ((n=0; n<REF_NODE_COUNT; n++)); do
+        [ "$n" -gt 0 ] && REF_CONF+=","
+        REF_CONF+="$(ref_peer_host "$n"):$(ref_peer_port "$n"):0"
+    done
+fi
+
 echo "[config] ALL_CONF=${ALL_CONF}"
+if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+    echo "[config] REF_GROUP=${REF_GROUP} REF_NODE_COUNT=${REF_NODE_COUNT} REF_BASE_PORT=${REF_BASE_PORT}"
+    echo "[config] REF_CONF=${REF_CONF}"
+    echo "[config] TOTAL_LOGICAL=$((SHARD_NUM * NODE_PER_SHARD + REF_NODE_COUNT)) (data=$((SHARD_NUM * NODE_PER_SHARD)) + RefC=${REF_NODE_COUNT})"
+fi
 echo "[debug] SHARD_NUM=${SHARD_NUM} NODE_PER_SHARD=${NODE_PER_SHARD} TARGET_QPS=${TARGET_QPS} CROSS_RATIO=${CROSS_RATIO}"
 echo "[debug] ALL_CONF_GROUPS=$(printf '%s' "${ALL_CONF}" | awk -F';' '{print NF}') SERVER_BIN=${SERVER_BIN}"
 
@@ -258,6 +313,13 @@ printf '%s' "${ALL_CONF}" > "${_confs_dir}/all_conf.txt"
 for ((s=1; s<=SHARD_NUM; s++)); do
     printf '%s' "${SHARD_CONFS[Shard${s}]}" > "${_confs_dir}/Shard${s}.conf"
 done
+# RefC's conf travels in its own file. Only written (and only pushed) when the
+# committee is on, so a disabled run pushes exactly the same file set as before.
+_conf_files=("${_confs_dir}/all_conf.txt" "${_confs_dir}/Shard"*.conf)
+if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+    printf '%s' "${REF_CONF}" > "${_confs_dir}/ref_conf.txt"
+    _conf_files+=("${_confs_dir}/ref_conf.txt")
+fi
 declare -A _pushed
 _pushdir=$(mktemp -d)
 for host in "${HOSTS[@]}"; do
@@ -287,9 +349,20 @@ for ((s=1; s<=SHARD_NUM; s++)); do
         listen_ports_by_host[$host]="${listen_ports_by_host[$host]:-} ${port}"
         scmd="cd '${WORK_DIR}' && mkdir -p runtime/${shard_name}_node${n} && cd runtime/${shard_name}_node${n} && "
         scmd+="shard_conf=\$(cat ../conf/${shard_name}.conf) && all_conf=\$(cat ../conf/all_conf.txt) && "
+        # Only read ref_conf when the committee exists: with REF_NODE_COUNT=0 the
+        # command string stays byte-for-byte identical to the pre-AHL one.
+        if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+            scmd+="ref_conf=\$(cat ../conf/ref_conf.txt) && "
+        fi
         scmd+="LD_LIBRARY_PATH='${WORK_DIR}/libs:/usr/local/lib64' nohup ../../${SERVER_BIN} ${SERVER_EXTRA_ARGS} "
         scmd+="-port=${port} -ip='${host}' -group='${shard_name}' "
         scmd+="-conf=\"\${shard_conf}\" -all_conf=\"\${all_conf}\" "
+        # AHL: the source shard hands cross-shard txs to R instead of
+        # coordinating them locally. -ref_conf non-empty is what enables that
+        # path; without it the binary is plain TEEShard.
+        if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+            scmd+="-ref_conf=\"\${ref_conf}\" -ref_group='${REF_GROUP}' "
+        fi
         scmd+="-enable_ec=${ENABLE_EC} -EC_K=${EC_K} -EC_M=${EC_M} "
         scmd+="-block_interval=${BLOCK_INT} -max_items_per_block=${MAX_ITEMS} "
         scmd+="-data_path=./data -initial_account_num=${ACCOUNT_NUM} "
@@ -329,6 +402,52 @@ for ((s=1; s<=SHARD_NUM; s++)); do
         total_procs=$((total_procs + 1))
     done
 done
+# ---- AHL reference committee (RefC) ----
+# R is a DEDICATED committee, not carved out of the data shards: the data
+# topology stays exactly SHARD_NUM x NODE_PER_SHARD and R adds REF_NODE_COUNT
+# more replicas. For the 1000-node layout that is 8x125 data + 20 R = 1020.
+# The total is recorded in params; 1020 vs TEEShard's 1000 is a real difference
+# (the paper grants R a dedicated extra committee) and must be annotated, not hidden.
+# R=20 is a DELIBERATE deviation from the paper's one-shard's-worth (125) -- see
+# ahl_ref/README_AHL_REF.md 'Deliberate deviations' item 4 before changing it.
+if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+    # Same seed trick as the data shards: exactly one R node gets a long
+    # election window so it fires first and wins before the other 19 timers
+    # expire. Node SHARD_NUM%(REF_NODE_COUNT) is chosen so the seed lands on a
+    # host that does not already carry a data-shard seed leader.
+    ref_seed_node=$(( SHARD_NUM % REF_NODE_COUNT ))
+    for ((n=0; n<REF_NODE_COUNT; n++)); do
+        host="$(ref_peer_host "$n")"
+        port="$(ref_peer_port "$n")"
+        listen_ports_by_host[$host]="${listen_ports_by_host[$host]:-} ${port}"
+        rcmd="cd '${WORK_DIR}' && mkdir -p runtime/${REF_GROUP}_node${n} && cd runtime/${REF_GROUP}_node${n} && "
+        rcmd+="all_conf=\$(cat ../conf/all_conf.txt) && ref_conf=\$(cat ../conf/ref_conf.txt) && "
+        rcmd+="LD_LIBRARY_PATH='${WORK_DIR}/libs:/usr/local/lib64' nohup ../../${SERVER_BIN} ${SERVER_EXTRA_ARGS} "
+        rcmd+="-port=${port} -ip='${host}' -group='${REF_GROUP}' "
+        # -conf, -ref_conf and -all_conf are ALL load-bearing on R:
+        #   -conf     R's raft group configuration -- the group must elect a leader
+        #   -ref_conf gates RefCommittee::_enabled, and submit_decision() opens
+        #             with `if (!_enabled) return false;`. Without it R never
+        #             delivers the decision, the source shard never applies
+        #             commit/abort, and the client waits forever.
+        #   -all_conf fills _shard_confs, which on_ref_begin() reads to learn the
+        #             source shard's conf that submit_decision() needs in order to
+        #             resolve that shard's leader.
+        rcmd+="-conf=\"\${ref_conf}\" -ref_conf=\"\${ref_conf}\" -all_conf=\"\${all_conf}\" "
+        rcmd+="-ref_group='${REF_GROUP}' -is_ref_committee=true -ref_debug=${REF_DEBUG} "
+        # R holds no account state, so it never takes part in EC distribution.
+        rcmd+="-enable_ec=false -EC_K=${EC_K} -EC_M=${EC_M} "
+        rcmd+="-block_interval=${BLOCK_INT} -max_items_per_block=${MAX_ITEMS} "
+        rcmd+="-data_path=./data -initial_account_num=${ACCOUNT_NUM} "
+        if [ "$n" -eq "$ref_seed_node" ]; then rnode_election_ms="${ELECTION_SEED_MS:-10000}"; else rnode_election_ms="${ELECTION_TIMEOUT_MS:-5000}"; fi
+        rcmd+="-election_timeout_ms=${rnode_election_ms} -raft_rpc_channel_connect_timeout_ms=1000 "
+        rcmd+="-minloglevel=0 -v=0 </dev/null > server.log 2>&1 &"
+        start_cmds[$host]="${start_cmds[$host]:-}${rcmd}"$'\n'
+        total_procs=$((total_procs + 1))
+    done
+    echo "[cluster] RefC: queued ${REF_NODE_COUNT} reference-committee procs (group=${REF_GROUP}, seed node=${ref_seed_node})"
+fi
+
 for host in "${!start_cmds[@]}"; do
     remote_exec_host "$host" "${start_cmds[$host]}" &
 done
@@ -946,6 +1065,39 @@ for ((s=1; s<=SHARD_NUM; s++)); do
     echo "[logs] Shard${s} merged lines=${count} -> ${merged_dir}/server.log"
 done
 echo "[logs] done ok=${ok} fail=${fail}"
+
+# ---- RefC log fetch ----
+# Deliberately NOT merged into any Shard*_merged directory, and no
+# RefC_merged is ever created: append_csv.py reads only Shard{1..shards}_merged,
+# so R's blocks cannot inflate the data shards' Block_TPS. These files exist for
+# verification only -- whether R actually ordered Begin/Vote items, and what the
+# R-side begin->prepare->vote timeline looks like.
+if [ "${REF_NODE_COUNT}" -gt 0 ]; then
+    echo "[logs] Fetching RefC lines (Ref-DBG / RefCommittee / BLOCK_COMMITTED) from ${REF_NODE_COUNT} R nodes..."
+    for ((n=0; n<REF_NODE_COUNT; n++)); do
+        host="$(ref_peer_host "$n")"
+        mkdir -p "${LOCAL_WORK_DIR}/runtime/${REF_GROUP}_node${n}"
+        remote_log="${WORK_DIR}/runtime/${REF_GROUP}_node${n}/server.log"
+        local_ref_log="${LOCAL_WORK_DIR}/runtime/${REF_GROUP}_node${n}/server_ref.log"
+        local_ref_raw="${LOCAL_WORK_DIR}/runtime/${REF_GROUP}_node${n}/server_raw.log"
+        (
+            ssh -n -i "${KEY_FILE}" "${SSH_OPTS[@]}" "${REMOTE_USER}@${host}" \
+                "test -f '${remote_log}' && cat '${remote_log}' || true" \
+                > "${local_ref_raw}" 2>/dev/null || true
+            ssh -n -i "${KEY_FILE}" "${SSH_OPTS[@]}" "${REMOTE_USER}@${host}" \
+                "test -f '${remote_log}' && (grep -E 'Ref-DBG|RefCommittee|BLOCK_COMMITTED|E2E-Latency' '${remote_log}' || true)" \
+                > "${local_ref_log}" 2>/dev/null || true
+        ) &
+    done
+    wait
+    # Counts are the first thing to look at when AHL produces no cross-shard
+    # latency: ref_dbg > 0 means R ordered items; ref_blocks > 0 means R
+    # committed them. Both zero => the coordination path never engaged.
+    ref_dbg=$(cat "${LOCAL_WORK_DIR}/runtime/${REF_GROUP}_node"*/server_ref.log 2>/dev/null | grep -c 'Ref-DBG' || true)
+    ref_blocks=$(cat "${LOCAL_WORK_DIR}/runtime/${REF_GROUP}_node"*/server_ref.log 2>/dev/null | grep -c "BLOCK_COMMITTED shard=${REF_GROUP}" || true)
+    echo "[logs] RefC: Ref-DBG lines=${ref_dbg} RefC BLOCK_COMMITTED lines=${ref_blocks}"
+    [ "${ref_blocks}" -eq 0 ] && echo "[logs][WARN] RefC committed no blocks -- check the R startup flags (-ref_conf/-all_conf) and the ${REF_GROUP} leader election"
+fi
 
 _restore_tc_after_logs
 

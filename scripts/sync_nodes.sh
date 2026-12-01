@@ -68,6 +68,7 @@ models_include() {
 default_binaries() {
     local bins=("transaction_server" "transaction_client")
     local optional=()
+    models_include "ahl_ref" && optional+=("transaction_server_ahlref")
 
 
     for bin in "${optional[@]}"; do

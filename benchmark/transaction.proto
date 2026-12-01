@@ -70,12 +70,85 @@ message AbortResponse {
     required bool success = 1;
 }
 
+// --- AHL Reference Committee (R) Messages ---
+//
+// R is a dedicated BFT group whose raft consensus orders the 2PC coordination
+// logic itself. Its log carries exactly two item kinds; every other protocol
+// step (PrepareTx dispatch, the decision, CommitTx/AbortTx) is a deterministic
+// function of these two and is therefore never logged.
+
+// Submitted by the source shard when a cross-shard tx needs coordinating.
+// R logs this as its "Started" transition (AHL paper Fig.6: BeginTx).
+message RefBegin {
+    required string tx_id = 1;
+    required Transaction tx = 2;
+    required string source_shard = 3;   // reply target once the decision is made
+    required string target_shard = 4;   // the tx-committee that must prepare
+    required string target_conf = 5;    // raft conf of target_shard, for rtb seeding
+    optional int64 begin_submit_us = 6; // source-shard clock at submit time
+}
+
+// Returned by the tx-committee once it has COMMITTED the prepare locally
+// (i.e. the lock is durably taken), not merely as a pre-check.
+message RefVote {
+    required string tx_id = 1;
+    required bool ok = 2;
+    optional string message = 3;
+}
+
+// Sent by the tx-committee once it has APPLIED the commit -- the receiver's
+// balance is actually credited -- not when the CommitTx RPC was accepted. R is
+// its only consumer, and R holds the decision back until it arrives.
+//
+// Without this hop the two halves of the 2PC are unordered: R fires CommitTx to
+// the tx-committee and RefDecision to the source shard on separate bthreads, so
+// a client can be told "committed" (and the source shard debits) while the
+// tx-committee never commits at all -- a lost CommitTx RPC would destroy the
+// funds. AHL's R waits for the participants before the transaction completes.
+message RefCommitted {
+    required string tx_id = 1;
+    optional bool ok = 2 [default = true];
+}
+
+message RefMsg {
+    enum Kind { BEGIN = 0; VOTE = 1; }
+    required Kind kind = 1;
+    optional RefBegin begin = 2;
+    optional RefVote  vote  = 3;
+}
+
+// R -> source shard, so the source shard can reply to the waiting client.
+// Carries R's own timing so the source shard can break the reference-committee
+// tail down instead of only seeing its total: the participant-side
+// `E2E-Latency cross-commit` line stops at the instant the receiver is credited,
+// which is BEFORE the coordinator learns the outcome, so on its own it cannot
+// show what the committee hops cost.
+message RefDecision {
+    required string tx_id = 1;
+    required bool committed = 2;
+    // How long R blocked on the tx-committee's commit-ack (0 for an abort,
+    // which skips the wait, and 0 if R gave up at -ref_ack_timeout_ms).
+    optional int64 ack_wait_us = 3;
+    // R's whole span: applying the logged Begin -> releasing this decision.
+    // Covers both of R's raft rounds (Begin and Vote) plus the committee hops.
+    optional int64 ref_total_us = 4;
+}
+
+message RefAck {
+    required bool accepted = 1;
+    optional string message = 2;
+}
+
 message Block {
     required BlockHeader header = 1;
     repeated Transaction txs = 2;
     repeated PrepareRequest prepares = 3;
     repeated CommitRequest commits = 4;
     repeated AbortRequest aborts = 5;
+
+    // Reference-committee items. Only RefC nodes populate this vector; every
+    // other group leaves it empty, so the field is inert for data shards.
+    repeated RefMsg ref_msgs = 6;
 }
 
 // --- RPC Messages ---
@@ -142,4 +215,12 @@ service BlockchainService {
     rpc Prepare(PrepareRequest) returns (PrepareResponse);
     rpc Commit(CommitRequest) returns (CommitResponse);
     rpc Abort(AbortRequest) returns (AbortResponse);
+
+    // AHL Reference Committee (R). Four one-way-ish hops; each is answered
+    // as soon as R (or the source shard) has durably accepted the item, NOT
+    // when the protocol completes.
+    rpc SubmitRefBegin(RefBegin) returns (RefAck);          // source shard  -> R
+    rpc SubmitRefVote(RefVote) returns (RefAck);            // tx-committee  -> R
+    rpc SubmitRefCommitted(RefCommitted) returns (RefAck);  // tx-committee  -> R
+    rpc SubmitRefDecision(RefDecision) returns (RefAck);    // R -> source shard
 }

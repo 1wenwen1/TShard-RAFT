@@ -265,8 +265,12 @@ public:
             const std::vector<std::string>& txs_data,
             const std::vector<std::string>& prepares_data,
             const std::vector<std::string>& commits_data,
-            const std::vector<std::string>& aborts_data
+            const std::vector<std::string>& aborts_data,
+            const std::vector<std::string>& ref_msgs_data
         ) -> braft::ProducedBlock {
+            // Data shards never produce reference-committee items; the vector is
+            // drained by BlockProducer's pool plumbing but stays empty here.
+            (void)ref_msgs_data;
             braft::ProducedBlock result;
             // [recovery gate] Never build a block before the height is known.
             // Returning an empty ProducedBlock makes produce_block() put the

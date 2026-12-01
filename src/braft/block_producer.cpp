@@ -76,14 +76,16 @@ public:
                          const std::vector<std::string>& txs,
                          const std::vector<std::string>& prepares,
                          const std::vector<std::string>& commits,
-                         const std::vector<std::string>& aborts)
-        : _producer(producer), _txs(txs), _prepares(prepares), _commits(commits), _aborts(aborts) {}
+                         const std::vector<std::string>& aborts,
+                         const std::vector<std::string>& ref_msgs)
+        : _producer(producer), _txs(txs), _prepares(prepares), _commits(commits),
+          _aborts(aborts), _ref_msgs(ref_msgs) {}
 
     void Run() {
         // if the block commit failed, re-add the items to the pool
         if (!status().ok()) {
             LOG(WARNING) << "Block commit failed: " << status() << ". Re-adding items to pool.";
-            _producer->readd_items(_txs, _prepares, _commits, _aborts);
+            _producer->readd_items(_txs, _prepares, _commits, _aborts, _ref_msgs);
         }
         // [Block-TPS saturation] release one in-flight slot (no-op unless flag on)
         _producer->on_block_done();
@@ -97,6 +99,7 @@ private:
     std::vector<std::string> _prepares;
     std::vector<std::string> _commits;
     std::vector<std::string> _aborts;
+    std::vector<std::string> _ref_msgs;
 };
 
 BlockProducer::BlockProducer() : _node(NULL), _block_interval(1000), _max_items_per_block(0), _running(false), _tid(0), _enable_ec(false) {}
@@ -156,18 +159,25 @@ void BlockProducer::add_abort(const std::string& req_data) {
     _abort_pool.push_back(req_data);
 }
 
+void BlockProducer::add_ref(const std::string& msg_data) {
+    std::unique_lock<std::mutex> lock(_pool_mutex);
+    _ref_pool.push_back(msg_data);
+}
+
 // add items back to the pools
 void BlockProducer::readd_items(
     const std::vector<std::string>& txs,
     const std::vector<std::string>& prepares,
     const std::vector<std::string>& commits,
-    const std::vector<std::string>& aborts
+    const std::vector<std::string>& aborts,
+    const std::vector<std::string>& ref_msgs
 ) {
     std::unique_lock<std::mutex> lock(_pool_mutex);
     for (auto it = txs.rbegin(); it != txs.rend(); ++it) _mempool.push_front(*it);
     for (auto it = prepares.rbegin(); it != prepares.rend(); ++it) _prepare_pool.push_front(*it);
     for (auto it = commits.rbegin(); it != commits.rend(); ++it) _commit_pool.push_front(*it);
     for (auto it = aborts.rbegin(); it != aborts.rend(); ++it) _abort_pool.push_front(*it);
+    for (auto it = ref_msgs.rbegin(); it != ref_msgs.rend(); ++it) _ref_pool.push_front(*it);
 }
 
 void* BlockProducer::block_producer_thread(void* arg) {
@@ -262,6 +272,7 @@ void BlockProducer::produce_block() {
     std::vector<std::string> prepares;
     std::vector<std::string> commits;
     std::vector<std::string> aborts;
+    std::vector<std::string> ref_msgs;
 
     // [Block-TPS saturation] bounded in-flight backpressure: do not drain the
     // pools or apply a new block while too many saturated blocks are still in
@@ -278,7 +289,8 @@ void BlockProducer::produce_block() {
 
     {
         std::unique_lock<std::mutex> lock(_pool_mutex);
-        if (_mempool.empty() && _prepare_pool.empty() && _commit_pool.empty() && _abort_pool.empty()) {
+        if (_mempool.empty() && _prepare_pool.empty() && _commit_pool.empty()
+            && _abort_pool.empty() && _ref_pool.empty()) {
             // [Block-TPS saturation] in measurement mode keep producing: fall
             // through with empty real items so the factory pads a full block.
             if (!FLAGS_saturate_blocks_for_tps) {
@@ -305,6 +317,13 @@ void BlockProducer::produce_block() {
                 _prepare_pool.pop_front();
                 total++;
             }
+            // Reference-committee items drain ahead of user txs so a vote is
+            // never starved behind a BeginTx backlog on the RefC group.
+            while (total < limit && !_ref_pool.empty()) {
+                ref_msgs.push_back(_ref_pool.front());
+                _ref_pool.pop_front();
+                total++;
+            }
             while (total < limit && !_mempool.empty()) {
                 txs.push_back(_mempool.front());
                 _mempool.pop_front();
@@ -319,6 +338,8 @@ void BlockProducer::produce_block() {
             _commit_pool.clear();
             aborts.insert(aborts.end(), _abort_pool.begin(), _abort_pool.end());
             _abort_pool.clear();
+            ref_msgs.insert(ref_msgs.end(), _ref_pool.begin(), _ref_pool.end());
+            _ref_pool.clear();
         }
     }
 
@@ -327,14 +348,15 @@ void BlockProducer::produce_block() {
         return;
     }
 
-    if (txs.size() > 0 || prepares.size() > 0 || commits.size() > 0 || aborts.size() > 0) {
+    if (txs.size() > 0 || prepares.size() > 0 || commits.size() > 0
+        || aborts.size() > 0 || ref_msgs.size() > 0) {
         // LOG(INFO) << "PRODUCED items: max_items=" << _max_items_per_block << " txs=" << txs.size() << " pre=" << prepares.size() << " com=" << commits.size() << " ab=" << aborts.size();
     }
 
     // generate the block using the factory
-    ProducedBlock block = _factory(txs, prepares, commits, aborts);
+    ProducedBlock block = _factory(txs, prepares, commits, aborts, ref_msgs);
     if (block.data.empty()) {
-        readd_items(txs, prepares, commits, aborts);
+        readd_items(txs, prepares, commits, aborts, ref_msgs);
         return;
     }
 
@@ -351,7 +373,7 @@ void BlockProducer::produce_block() {
         if (ec_mgr == NULL || _remote_peers.empty()) {
             LOG(ERROR) << "EC is enabled but ec_manager/peers are missing; "
                        << "refusing to propose block height=" << block.height;
-            readd_items(txs, prepares, commits, aborts);
+            readd_items(txs, prepares, commits, aborts, ref_msgs);
             return;
         }
         const int64_t term = _node->leader_term();
@@ -361,7 +383,7 @@ void BlockProducer::produce_block() {
             // collide with the actual new leader's generation.
             LOG(WARNING) << "Not leader anymore; block height=" << block.height
                          << " not proposed";
-            readd_items(txs, prepares, commits, aborts);
+            readd_items(txs, prepares, commits, aborts, ref_msgs);
             return;
         }
         const int64_t ec_seq = ec_mgr->next_attempt_seq();
@@ -371,7 +393,7 @@ void BlockProducer::produce_block() {
                 term, ec_seq, required_acks, FLAGS_ec_distribute_timeout_ms)) {
             LOG(WARNING) << "EC barrier failed for height=" << block.height
                          << "; block not proposed, items returned to the pools";
-            readd_items(txs, prepares, commits, aborts);
+            readd_items(txs, prepares, commits, aborts, ref_msgs);
             return;
         }
     }
@@ -381,7 +403,7 @@ void BlockProducer::produce_block() {
     task.data = new butil::IOBuf();
     task.data->append(block.data);
     task.height = block.height;
-    task.done = new BlockProducerClosure(this, txs, prepares, commits, aborts);
+    task.done = new BlockProducerClosure(this, txs, prepares, commits, aborts, ref_msgs);
     // [Block-TPS saturation] reserve an in-flight slot before applying; the slot
     // is released in BlockProducerClosure::Run -> on_block_done().
     // [EC key safety] the slot is also what bounds the EC key's uniqueness, so it

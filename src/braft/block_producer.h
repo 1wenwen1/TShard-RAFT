@@ -24,11 +24,15 @@ struct ProducedBlock {
 
 // block factory function type
 // used to generate blocks from txs and 2pc requests
+//
+// |ref_msgs| carries AHL reference-committee items (RefBegin / RefVote). It is
+// always empty on data shards; only the RefC group populates it.
 typedef std::function<ProducedBlock(
     const std::vector<std::string>& txs,
     const std::vector<std::string>& prepares,
     const std::vector<std::string>& commits,
-    const std::vector<std::string>& aborts
+    const std::vector<std::string>& aborts,
+    const std::vector<std::string>& ref_msgs
 )> BlockFactory;
 
 class BlockProducer {
@@ -54,6 +58,8 @@ public:
     void add_prepare(const std::string& req_data);
     void add_commit(const std::string& req_data);
     void add_abort(const std::string& req_data);
+    // AHL reference-committee item (serialized transaction::RefMsg).
+    void add_ref(const std::string& msg_data);
 
     static void* block_producer_thread(void* arg);
     void produce_block();
@@ -68,7 +74,8 @@ public:
         const std::vector<std::string>& txs,
         const std::vector<std::string>& prepares,
         const std::vector<std::string>& commits,
-        const std::vector<std::string>& aborts
+        const std::vector<std::string>& aborts,
+        const std::vector<std::string>& ref_msgs
     );
 
     void set_ec_configuration(bool enable_ec, const std::string& all_conf, const std::string& current_group);
@@ -88,6 +95,9 @@ private:
     std::deque<std::string> _prepare_pool;
     std::deque<std::string> _commit_pool;
     std::deque<std::string> _abort_pool;
+    // Reference-committee items. Empty on data shards; drained ahead of
+    // _mempool on the RefC group so votes are ordered promptly.
+    std::deque<std::string> _ref_pool;
     
     // block factory
     BlockFactory _factory;
