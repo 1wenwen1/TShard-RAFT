@@ -4,11 +4,30 @@
 set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="${BIN_DIR:-${HOME}/controller_dist_core/tdx_binaries}"
+# Binaries come from the TDX staging dir when it exists (set by
+# deployment_tdx/package_and_build_on_tdx.sh), otherwise from this checkout.
+if [ -z "${BIN_DIR:-}" ]; then
+    if [ -d "${HOME}/controller_dist_core/tdx_binaries" ]; then
+        BIN_DIR="${HOME}/controller_dist_core/tdx_binaries"
+    else
+        BIN_DIR="${ROOT_DIR}"
+    fi
+fi
 REMOTE_DIR="${REMOTE_DIR:-/root/braft/example/transaction}"
 SSH_USER="${SSH_USER:-root}"
-KEY_FILE="${KEY_FILE:-${ROOT_DIR}/deployment_tdx/TShard.pem}"
-IP_FILE="${IP_FILE:-${ROOT_DIR}/deployment_tdx/priv_ip.txt}"
+KEY_FILE="${KEY_FILE:-${ROOT_DIR}/TShard.pem}"
+if [ -z "${IP_FILE:-}" ]; then
+    for candidate in \
+        "${ROOT_DIR}/deployment_tdx/priv_ip.txt" \
+        "${ROOT_DIR}/deployment/priv_ip.txt" \
+        "${ROOT_DIR}/ip.txt"; do
+        if [ -s "${candidate}" ]; then
+            IP_FILE="${candidate}"
+            break
+        fi
+    done
+fi
+IP_FILE="${IP_FILE:-${ROOT_DIR}/deployment/priv_ip.txt}"
 
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
 SSH_CHECK_TIMEOUT_SEC="${SSH_CHECK_TIMEOUT_SEC:-12}"

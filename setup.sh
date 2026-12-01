@@ -47,7 +47,12 @@ install_deps() {
     # liberasurecode installs headers under include/liberasurecode/,
     # but source code expects include/erasurecode/erasurecode.h
     ln -sfn liberasurecode "${DEPS_DIR}/liberasurecode-install/include/erasurecode"
-    echo "liberasurecode installed to ${DEPS_DIR}/liberasurecode-install"
+    # The binaries link liberasurecode dynamically, and ${DEPS_DIR} is not on the
+    # default loader path. Register it once so transaction_server/client start
+    # without any LD_LIBRARY_PATH gymnastics.
+    sudo sh -c "echo '${DEPS_DIR}/liberasurecode-install/lib' > /etc/ld.so.conf.d/liberasurecode.conf"
+    sudo ldconfig
+    echo "liberasurecode installed to ${DEPS_DIR}/liberasurecode-install (registered with ldconfig)"
 
     echo "=== [3/4] Building brpc from source (~15 min) ==="
     BRPC_SRC="${DEPS_DIR}/brpc"
@@ -80,6 +85,11 @@ build_tshard() {
     echo "  build/tools/braft_cli"
     echo "  build/benchmark/transaction_server"
     echo "  build/benchmark/transaction_client"
+    echo ""
+    # The experiment scripts expect the binaries (and the liberasurecode runtime
+    # libs) next to them, not under build/. Stage a copy so `bash sync_nodes.sh`
+    # and `bash run_latency_tps.sh` work straight after a build.
+    bash "${SCRIPT_DIR}/scripts/stage_artifacts.sh"
     echo ""
     echo "Run local test:  bash run_local.sh 3 3 30"
 }

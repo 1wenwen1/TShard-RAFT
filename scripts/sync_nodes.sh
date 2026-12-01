@@ -8,6 +8,13 @@ KEY_FILE="${KEY_FILE:-${ROOT_DIR}/TShard.pem}"
 SYNC_LIBS="${SYNC_LIBS:-true}"
 KILL_EXISTING="${KILL_EXISTING:-false}"
 
+# `cmake --build` writes to ../build/, but everything here expects the binaries
+# next to the scripts. Stage a copy (and the liberasurecode runtime libs) first.
+if [ ! -x "${ROOT_DIR}/transaction_server" ] && [ -x "${ROOT_DIR}/../build/benchmark/transaction_server" ]; then
+    echo "[sync] staging build outputs into ${ROOT_DIR}"
+    bash "${ROOT_DIR}/stage_artifacts.sh" || true
+fi
+
 choose_ip_file() {
     if [ -n "${IP_FILE:-}" ]; then
         echo "${IP_FILE}"
@@ -79,6 +86,8 @@ load_binaries() {
 
 if [ ! -f "${KEY_FILE}" ]; then
     echo "[error] SSH key not found: ${KEY_FILE}" >&2
+    echo "        Set KEY_FILE=/path/to/key.pem, or place the key at ${ROOT_DIR}/TShard.pem" >&2
+    echo "        (the key is never committed; see cluster_secrets.env.example)" >&2
     exit 1
 fi
 

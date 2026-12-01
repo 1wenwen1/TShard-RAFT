@@ -18,8 +18,29 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${SCRIPT_DIR}/build/benchmark"
 TOOLS_DIR="${SCRIPT_DIR}/build/tools"
 
+# Prefer the fresh build output, but fall back to whatever stage_artifacts.sh
+# copied into scripts/ so this works right after a partial build too.
+SERVER_BIN="${BUILD_DIR}/transaction_server"
+CLIENT_BIN="${BUILD_DIR}/transaction_client"
+[ -x "${SERVER_BIN}" ] || SERVER_BIN="${SCRIPT_DIR}/scripts/transaction_server"
+[ -x "${CLIENT_BIN}" ] || CLIENT_BIN="${SCRIPT_DIR}/scripts/transaction_client"
+
+# liberasurecode is linked dynamically and lives outside the default loader
+# path; scripts/libs is populated by scripts/stage_artifacts.sh.
+EC_PREFIX="${EC_PREFIX:-${HOME}/.local/liberasurecode-install}"
+export LD_LIBRARY_PATH="${SCRIPT_DIR}/scripts/libs:${EC_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+
 echo "=== TShard-RAFT Local Experiment ==="
 echo "    Shards: $SHARD_NUM, Nodes/Shard: $NODE_PER_SHARD, Duration: ${DURATION_SEC}s"
+
+if [ ! -x "${SERVER_BIN}" ] || [ ! -x "${CLIENT_BIN}" ]; then
+    echo "[error] binaries not found. Build first: bash setup.sh build" >&2
+    echo "        looked for ${SERVER_BIN} and ${CLIENT_BIN}" >&2
+    exit 1
+fi
+echo "    server: ${SERVER_BIN}"
+echo "    client: ${CLIENT_BIN}"
+echo "    LD_LIBRARY_PATH=${LD_LIBRARY_PATH}"
 
 # Clean
 killall -9 transaction_server 2>/dev/null || true
@@ -56,7 +77,7 @@ for (( n=0; n<NODE_PER_SHARD; n++ )); do
         NODE_DIR="/tmp/teeshard_runtime/Shard${s}_node${n}"
         mkdir -p "$NODE_DIR"
         cd "$NODE_DIR"
-        nohup "${BUILD_DIR}/transaction_server" \
+        nohup "${SERVER_BIN}" \
             -port=${PORT} -ip=127.0.0.1 \
             -group="Shard${s}" \
             -conf="${SHARD_CONFS[Shard${s}]}" \
@@ -72,13 +93,31 @@ for (( n=0; n<NODE_PER_SHARD; n++ )); do
     done
 done
 
-echo "Waiting for leader election (5s)..."
-sleep 5
+# braft fires its first election timeout randomly in [T, 2T) where T is
+# -election_timeout_ms (5000 below), so a fixed 5s sleep starts the client
+# before any shard has a leader. Poll the server logs instead.
+echo "Waiting for leader election (up to 40s, election_timeout_ms=5000)..."
+leaders=0
+for (( waited=0; waited<40; waited++ )); do
+    leaders=0
+    for (( s=1; s<=SHARD_NUM; s++ )); do
+        if grep -qs "become leader" /tmp/teeshard_runtime/Shard${s}_node*/server.log 2>/dev/null; then
+            leaders=$((leaders + 1))
+        fi
+    done
+    [ "$leaders" -ge "$SHARD_NUM" ] && break
+    sleep 1
+done
+if [ "$leaders" -lt "$SHARD_NUM" ]; then
+    echo "  [warn] only ${leaders}/${SHARD_NUM} shards elected a leader in 40s; starting client anyway"
+else
+    echo "  all ${SHARD_NUM} shards have a leader after ${waited}s"
+fi
 
 # Start client
 echo "Starting benchmark client..."
 cd /tmp/teeshard_runtime
-nohup "${BUILD_DIR}/transaction_client" \
+nohup "${CLIENT_BIN}" \
     -all_conf="${ALL_CONF}" \
     -shard_num=${SHARD_NUM} \
     -account_num=1000 \
@@ -98,8 +137,15 @@ done
 echo ""
 
 # Stop
+# SIGTERM lets the client's main loop exit through brpc::IsAskedToQuit() and
+# print FINAL REPORT when brpc installed its signal handler; fall back to SIGKILL
+# if it is still alive. The [MEASURE t=N] lines are authoritative either way.
 kill -15 $CLIENT_PID 2>/dev/null || true
-sleep 2
+for _ in 1 2 3 4 5; do
+    kill -0 $CLIENT_PID 2>/dev/null || break
+    sleep 1
+done
+kill -9 $CLIENT_PID 2>/dev/null || true
 killall -9 transaction_server 2>/dev/null || true
 killall -9 transaction_client 2>/dev/null || true
 

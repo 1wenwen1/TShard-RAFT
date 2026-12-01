@@ -1,50 +1,106 @@
-import pandas as pd
-import matplotlib.pyplot as plt
+#!/usr/bin/env python3
+"""TPS vs latency plot for the TEEShard experiment CSV.
+
+Reads the schema written by append_csv.py (Model, Target_QPS, Shards, Nodes,
+Real_TPS, P90_Latency_ms, ...) and draws one line per model.
+
+Usage
+-----
+    python3 analysis/plot_tps_latency.py                     # ./experiment_results.csv
+    python3 analysis/plot_tps_latency.py --csv runtime_stats/experiment_results.csv \
+        --out-dir runtime_stats --models default,gearbox,ahl
+
+With no arguments it falls back to the historical behaviour of reading
+experiment_results.csv from the current directory.
+"""
+
+import argparse
 import os
+import sys
 
-csv_file = "experiment_results.csv"
-if not os.path.exists(csv_file):
-    print("No CSV found at", csv_file)
-    exit(1)
+try:
+    import pandas as pd
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+except ImportError as exc:  # pragma: no cover - dependency hint only
+    sys.stderr.write(
+        "plot_tps_latency.py needs pandas and matplotlib:\n"
+        "  python3 -m pip install pandas matplotlib\n"
+        "(%s)\n" % exc
+    )
+    sys.exit(1)
 
-df = pd.read_csv(csv_file)
-if df.empty:
-    print("CSV is empty.")
-    exit(1)
+COLORS = ["olivedrab", "coral", "darkslateblue", "darkkhaki",
+          "steelblue", "peru", "mediumpurple", "seagreen"]
 
-plt.figure(figsize=(10, 6))
 
-colors = ['olivedrab', 'coral', 'darkslateblue', 'darkkhaki']
-idx = 0
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Plot MAX throughput vs P90 latency")
+    parser.add_argument("--csv", default="experiment_results.csv",
+                        help="aggregated results CSV (default: ./experiment_results.csv)")
+    parser.add_argument("--out-dir", default=".",
+                        help="directory for latency_vs_throughput.png (default: .)")
+    parser.add_argument("--models", default="",
+                        help="comma-separated Model filter, e.g. default,gearbox,ahl")
+    return parser.parse_args(argv)
 
-for shard_size, group in df.groupby("Shards"):
-    # Sort by Target_QPS to order the line correctly
-    group = group.sort_values(by="Target_QPS")
-    # TEEShard Nodes = Shards * 3 (assumed Replicas=3)
-    nodes = shard_size * 3
-    
-    # x axis represents MAX Throughput in KTPS
-    x = group["Real_TPS"] / 1000.0
-    
-    # y axis represents Latency in ms
-    y = group["P90_Latency_ms"]
-    
-    plt.plot(x, y, marker='x', linestyle='-', linewidth=2, 
-             color=colors[idx % len(colors)],
-             label=f'TEESHARD\n{nodes} Nodes')
-    idx += 1
 
-plt.yscale('log')
-plt.xlabel("MAX throughput (KTPS)", fontsize=14, fontweight='bold')
-plt.ylabel("Latency (ms)", fontsize=14, fontweight='bold')
-plt.grid(True, which="both", ls="-", color='0.85')
-plt.legend(loc='upper right', ncol=1, fontsize=10, frameon=True)
+def main(argv=None):
+    args = parse_args(argv)
 
-out_png = "latency_vs_throughput.png"
-plt.savefig(out_png, dpi=300, bbox_inches='tight')
-print(f"Latency vs. Throughput graph saved to {out_png}")
+    if not os.path.exists(args.csv):
+        print("No CSV found at", args.csv)
+        return 1
 
-print("=========================================")
-print("Summary Table:")
-print(df.to_string(index=False))
-print("=========================================")
+    df = pd.read_csv(args.csv)
+    if df.empty:
+        print("CSV is empty.")
+        return 1
+
+    for column in ("Model", "Real_TPS", "P90_Latency_ms"):
+        if column not in df.columns:
+            print("CSV is missing required column: %s" % column)
+            return 1
+
+    if args.models:
+        wanted = [m.strip() for m in args.models.split(",") if m.strip()]
+        if wanted:
+            df = df[df["Model"].isin(wanted)]
+            if df.empty:
+                print("No rows left after filtering models: %s" % ",".join(wanted))
+                return 1
+
+    os.makedirs(args.out_dir, exist_ok=True)
+
+    plt.figure(figsize=(10, 6))
+    grouped = df.groupby("Model") if "Model" in df.columns else [("all", df)]
+
+    for idx, (model, group) in enumerate(sorted(grouped, key=lambda kv: str(kv[0]))):
+        group = group.sort_values(by="Real_TPS")
+        nodes = int(group["Nodes"].iloc[-1]) if "Nodes" in group.columns else 0
+        label = "%s\n%d Nodes" % (model, nodes) if nodes else str(model)
+        plt.plot(group["Real_TPS"] / 1000.0, group["P90_Latency_ms"],
+                 marker="x", linestyle="-", linewidth=2,
+                 color=COLORS[idx % len(COLORS)], label=label)
+
+    plt.yscale("log")
+    plt.xlabel("MAX throughput (KTPS)", fontsize=14, fontweight="bold")
+    plt.ylabel("Latency (ms)", fontsize=14, fontweight="bold")
+    plt.grid(True, which="both", ls="-", color="0.85")
+    plt.legend(loc="upper right", ncol=1, fontsize=10, frameon=True)
+
+    out_png = os.path.join(args.out_dir, "latency_vs_throughput.png")
+    plt.savefig(out_png, dpi=300, bbox_inches="tight")
+    plt.close()
+    print(f"Latency vs. Throughput graph saved to {out_png}")
+
+    print("=========================================")
+    print("Summary Table:")
+    print(df.to_string(index=False))
+    print("=========================================")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -13,6 +13,9 @@ Makefile
 transaction_server
 transaction_client
 braft_cli
+# Staged by scripts/stage_artifacts.sh (copies of build/ + liberasurecode .so)
+scripts/libs/
+scripts/bin/
 
 # Runtime
 runtime/

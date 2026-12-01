@@ -2,7 +2,21 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Everything below expects transaction_server/transaction_client next to the
+# scripts; a normal cmake build puts them under ../build instead.
+if [ ! -x "${ROOT_DIR}/transaction_server" ] && [ -x "${ROOT_DIR}/../build/benchmark/transaction_server" ]; then
+    echo "[run] staging build outputs into ${ROOT_DIR}"
+    bash "${ROOT_DIR}/stage_artifacts.sh" || true
+fi
 ENV_FILE="${ROOT_DIR}/cluster_experiment.env"
+# Machine-specific settings (HOSTS_CSV, KEY_FILE) live in the gitignored
+# secrets file; load it so a plain `bash run_varying_batchsize.sh` works.
+if [ -f "${ROOT_DIR}/cluster_secrets.env" ]; then
+    # shellcheck disable=SC1091
+    source "${ROOT_DIR}/cluster_secrets.env"
+fi
+KEY_FILE="${KEY_FILE:-${ROOT_DIR}/TShard.pem}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/root/braft/example/transaction}"
 RESULT_DIR="${BATCH_RESULT_DIR:-${ROOT_DIR}/runtime_stats/batchsize}"
 RESULT_CSV="${RESULT_DIR}/experiment_results.csv"
 DEBUG_DIR="${RESULT_DIR}/debug"
@@ -88,7 +102,7 @@ for required in "${required_files[@]}"; do
     if [ ! -x "${required}" ]; then
         echo "[error] required executable missing or not executable: ${required}"
         echo "        Build/sync artifacts first, for example from braft root:"
-        echo "        ./sync_controller_core_artifacts.sh <controller-private-ip>"
+        echo "        bash ${ROOT_DIR}/stage_artifacts.sh  (or: bash setup.sh build)"
         exit 1
     fi
 done
@@ -113,13 +127,13 @@ sync_nodes() {
             continue
         fi
         seen[$ip]=1
-        ssh -n -i "${ROOT_DIR}/TShard.pem" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 root@"${ip}" "mkdir -p /root/braft/example/transaction"
+        ssh -n -i "${KEY_FILE}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 root@"${ip}" "mkdir -p ${REMOTE_WORK_DIR}"
         binaries=("${ROOT_DIR}/transaction_server" "${ROOT_DIR}/transaction_client")
-        rsync -az -e "ssh -i ${ROOT_DIR}/TShard.pem -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            "${binaries[@]}" root@"${ip}":/root/braft/example/transaction/
+        rsync -az -e "ssh -i ${KEY_FILE} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+            "${binaries[@]}" root@"${ip}":${REMOTE_WORK_DIR}/
         if [ -d "${ROOT_DIR}/libs" ]; then
-            rsync -az --delete -e "ssh -i ${ROOT_DIR}/TShard.pem -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-                "${ROOT_DIR}/libs/" root@"${ip}":/root/braft/example/transaction/libs/
+            rsync -az --delete -e "ssh -i ${KEY_FILE} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+                "${ROOT_DIR}/libs/" root@"${ip}":${REMOTE_WORK_DIR}/libs/
         fi
     done
 }
@@ -159,7 +173,7 @@ set_env DEBUG_DIR "${RESULT_DIR}/debug"
 set_env FORCE_DISTRIBUTED_LEADER "true"
 set_env LOCAL_WORK_DIR "${ROOT_DIR}"
 set_env REMOTE_USER "root"
-set_env REMOTE_WORK_DIR "/root/braft/example/transaction"
+set_env REMOTE_WORK_DIR "${REMOTE_WORK_DIR}"
 set_env CLI_BIN "${ROOT_DIR}/bin/braft_cli"
 
 echo "models=${RUN_MODELS}"
@@ -177,10 +191,17 @@ echo "=== Running batch-size sweep ==="
 bash "${ROOT_DIR}/cluster_experiment_auto.sh"
 
 echo "=== Plotting batch-size effects ==="
-python3 "${ROOT_DIR}/plot_varying_batchsize.py" \
-    --csv "${RESULT_CSV}" \
-    --out-dir "${RESULT_DIR}" \
-    --models "${RUN_MODELS}"
+# Plotting is best-effort; the CSV above is the deliverable.
+if [ -f "${ROOT_DIR}/plot_varying_batchsize.py" ]; then
+    python3 "${ROOT_DIR}/plot_varying_batchsize.py" \
+        --csv "${RESULT_CSV}" \
+        --out-dir "${RESULT_DIR}" \
+        --models "${RUN_MODELS}" || \
+        echo "[warn] batch-size plotting failed (install pandas + matplotlib)"
+else
+    echo "[warn] plotting script not found: ${ROOT_DIR}/plot_varying_batchsize.py"
+    echo "[warn] skipping plots; results are in ${RESULT_CSV}"
+fi
 
 echo "=== Done ==="
 echo "CSV: ${RESULT_CSV}"

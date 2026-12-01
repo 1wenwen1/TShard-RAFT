@@ -47,14 +47,15 @@ The system is compared against the following baselines:
 On a fresh Ubuntu 22.04 / 24.04 machine with `sudo`:
 
 ```bash
-git clone https://github.com/X1angL1/TShard-RAFT.git
+git clone https://github.com/1wenwen1/TShard-RAFT.git
 cd TShard-RAFT
-bash setup.sh          # Install all deps + build (~20 min)
+bash setup.sh          # Install all deps + build + stage binaries (~20 min)
 bash run_local.sh 3 3 30   # Run local experiment (3 shards × 3 nodes, 30 s)
 ```
 
-That's it. `setup.sh` handles everything: system packages, liberasurecode, brpc,
-and the TShard-RAFT build.
+That's it. `setup.sh` handles everything: system packages, liberasurecode
+(registered with `ldconfig`), brpc, the TShard-RAFT build, and a copy of the
+binaries into `scripts/` so the experiment runners find them.
 
 ## Manual Setup (Step by Step)
 
@@ -86,6 +87,11 @@ make install
 # Fix header path: source expects erasurecode/erasurecode.h,
 # but liberasurecode installs under liberasurecode/erasurecode.h
 ln -sfn liberasurecode $HOME/.local/liberasurecode-install/include/erasurecode
+# Register the install prefix on the runtime loader path: transaction_server and
+# transaction_client link liberasurecode dynamically and would otherwise fail
+# with "liberasurecode.so.1: cannot open shared object file".
+sudo sh -c "echo '$HOME/.local/liberasurecode-install/lib' > /etc/ld.so.conf.d/liberasurecode.conf"
+sudo ldconfig
 ```
 
 Verify:
@@ -117,14 +123,19 @@ ls /usr/local/include/brpc/server.h
 cd TShard-RAFT
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
+bash scripts/stage_artifacts.sh   # copy binaries + libs where the runners expect them
 ```
 
 Build outputs:
-| Binary | Path |
-|--------|------|
-| `transaction_server` | `build/benchmark/transaction_server` |
-| `transaction_client` | `build/benchmark/transaction_client` |
-| `braft_cli` | `build/tools/braft_cli` |
+| Binary | Build path | Staged to |
+|--------|------------|-----------|
+| `transaction_server` | `build/benchmark/transaction_server` | `scripts/transaction_server` |
+| `transaction_client` | `build/benchmark/transaction_client` | `scripts/transaction_client` |
+| `braft_cli` | `build/tools/braft_cli` | `scripts/bin/braft_cli` |
+
+`stage_artifacts.sh` is idempotent. `sync_nodes.sh`, `run_latency_tps.sh` and
+`run_varying_batchsize.sh` call it automatically when the staged copies are
+missing.
 
 ## Running a Local Experiment
 
@@ -142,11 +153,9 @@ on `127.0.0.1`. Runtime: 30 seconds.
 ```
 === TShard-RAFT Local Experiment ===
     Shards: 3, Nodes/Shard: 3, Duration: 30s
-ALL_CONF=Shard1:127.0.0.1:8100:0,127.0.0.1:8101:0,127.0.0.1:8102:0;Shard2:...
-Starting servers...
-  Shard1_node0 :8100 pid=12345
-  ...
-Waiting for leader election (5s)...
+...
+Waiting for leader election (up to 40s, election_timeout_ms=5000)...
+  all 3 shards have a leader after 7s
 Starting benchmark client...
 Running 30s... (Client PID=12346)
 
@@ -156,10 +165,13 @@ Running 30s... (Client PID=12346)
   Shard1_node1:  4891 lines
   Shard1_node2: 20182 lines     ← leader (most log output)
   ...
-
 --- Client output (last 20 lines) ---
-FINAL REPORT: target=1000 actual=998.4 p50=11.4ms p99=21.0ms
+I1124 ... [MEASURE t=30s] in_flight=187 tps_1s=997 avg_tps=998 latency_avg=11400us p50=11020us p99=21050us
 ```
+
+Per-second client throughput comes from the `[MEASURE t=Ns]` lines (that is what
+`scripts/append_csv.py` parses). On a clean shutdown the client also prints a
+multi-line `FINAL REPORT` banner with the same numbers in µs.
 
 ### Inspecting Results
 
@@ -214,20 +226,21 @@ Quick overview:
 ```bash
 cd scripts
 # 1. Configure secrets (never commit!)
-cp cluster_experiment.env.example cluster_secrets.env
-vim cluster_secrets.env   # Add your machine IPs, SSH user
+cp cluster_secrets.env.example cluster_secrets.env
+vim cluster_secrets.env   # HOSTS_CSV, KEY_FILE, REMOTE_USER
 
 # 2. Edit experiment parameters
 vim cluster_experiment.env
 
-# 3. Sync binaries to remote nodes
+# 3. Sync binaries to remote nodes (auto-stages from ../build if needed)
 bash sync_nodes.sh
 
 # 4. Run the experiment matrix
 bash cluster_experiment_auto.sh cluster_experiment.env
 
-# 5. Plot results
-python3 analysis/plot_tps_latency.py
+# 5. Plot results (needs pandas + matplotlib)
+python3 -m pip install pandas matplotlib
+python3 analysis/plot_tps_latency.py --csv runtime_stats/experiment_results.csv
 ```
 
 ## Repository Structure
@@ -253,7 +266,7 @@ TShard-RAFT/
 │   └── analysis/                    Plotting and data analysis scripts
 ├── tools/                  braft_cli administration tool
 ├── test/                   Unit tests (GoogleTest, optional)
-├── docs/                   Original braft documentation (Chinese)
+├── docs/                   Paper PDFs
 ├── run_local.sh            Single-machine local experiment runner
 ├── setup.sh                One-shot dependency installer + build
 ├── CMakeLists.txt          Top-level CMake build

@@ -16,6 +16,44 @@ fi
 
 source "${ENV_FILE}"
 
+# Machine-specific settings (host IPs, SSH key, work dirs) live in
+# cluster_secrets.env, which is gitignored. It is never required for the local
+# single-machine flow, but the distributed runners need HOSTS_CSV from it.
+SECRETS_FILE="${SECRETS_FILE:-${ROOT_DIR}/cluster_secrets.env}"
+if [ -f "${SECRETS_FILE}" ]; then
+    # shellcheck disable=SC1090
+    source "${SECRETS_FILE}"
+    echo "[auto] loaded secrets from ${SECRETS_FILE}"
+fi
+
+# Defaults for a checkout where nothing has been configured yet: keep every
+# local path inside the repository instead of the old /root/controller_dist_core.
+LOCAL_WORK_DIR="${LOCAL_WORK_DIR:-${ROOT_DIR}}"
+CLI_BIN="${CLI_BIN:-${ROOT_DIR}/bin/braft_cli}"
+KEY_FILE="${KEY_FILE:-${ROOT_DIR}/TShard.pem}"
+REMOTE_WORK_DIR="${REMOTE_WORK_DIR:-/root/braft/example/transaction}"
+
+if [ -z "${HOSTS_CSV:-}" ]; then
+    echo "[error] HOSTS_CSV is empty." >&2
+    echo "        cp ${ROOT_DIR}/cluster_secrets.env.example ${ROOT_DIR}/cluster_secrets.env" >&2
+    echo "        then fill in HOSTS_CSV / KEY_FILE and re-run." >&2
+    exit 1
+fi
+if [ ! -f "${KEY_FILE}" ]; then
+    echo "[error] SSH key not found: ${KEY_FILE}" >&2
+    echo "        Set KEY_FILE in ${SECRETS_FILE} (the key is never committed)." >&2
+    exit 1
+fi
+if [ ! -x "${CLI_BIN}" ]; then
+    echo "[warn] CLI_BIN not executable: ${CLI_BIN}; leader distribution will be skipped"
+fi
+
+# The runners expect transaction_server/transaction_client next to the scripts.
+if [ ! -x "${ROOT_DIR}/transaction_server" ] && [ -x "${ROOT_DIR}/../build/benchmark/transaction_server" ]; then
+    echo "[auto] staging build outputs into ${ROOT_DIR}"
+    bash "${ROOT_DIR}/stage_artifacts.sh" || true
+fi
+
 CLUSTER_RUNNER="${ROOT_DIR}/cluster_experiement.sh"
 [ -f "${CLUSTER_RUNNER}" ] || { echo "[error] cluster runner not found: ${ROOT_DIR}/cluster_experiement.sh"; exit 1; }
 echo "[auto] cluster runner=${CLUSTER_RUNNER}"
@@ -211,7 +249,7 @@ for s in "${SHARDS[@]}"; do
                     sed -i "s|^WORK_DIR=.*|WORK_DIR=\"${REMOTE_WORK_DIR}\"|" "${tmp}"
                     sed -i "s|^LOCAL_WORK_DIR=.*|LOCAL_WORK_DIR=\"${LOCAL_WORK_DIR}\"|" "${tmp}"
                     sed -i "s|^CLI_BIN=.*|CLI_BIN=\"${CLI_BIN}\"|" "${tmp}"
-                    sed -i "s|^KEY_FILE=.*|KEY_FILE=\"${ROOT_DIR}/TShard.pem\"|" "${tmp}"
+                    sed -i "s|^KEY_FILE=.*|KEY_FILE=\"${KEY_FILE}\"|" "${tmp}"
 
                     run_tag="${model_name}_s${current_s}_r${current_r}_q${target_qps}_b${b}"
                     debug_dir="${DEBUG_DIR}"
@@ -309,13 +347,14 @@ for s in "${SHARDS[@]}"; do
     done
 done
 
-python3 "${ROOT_DIR}/plot_tps_latency.py" \
-    --csv "${RESULT_CSV}" \
-    --out-dir "${RESULT_DIR}" \
-    --models "$(IFS=','; echo "${MODELS[*]}")"
-
-python3 "${ROOT_DIR}/plot_latency_breakdown.py" \
-    --csv "${RESULT_CSV}" \
-    --out-dir "${RESULT_DIR}" \
-    --models "$(IFS=','; echo "${MODELS[*]}")" || \
-    echo "[warn] latency breakdown plotting failed"
+# Plotting is best-effort: the measurements are already in ${RESULT_CSV}, and a
+# missing plotting dependency must not fail an otherwise successful run.
+if [ -f "${ROOT_DIR}/analysis/plot_tps_latency.py" ]; then
+    python3 "${ROOT_DIR}/analysis/plot_tps_latency.py" \
+        --csv "${RESULT_CSV}" \
+        --out-dir "${RESULT_DIR}" \
+        --models "$(IFS=','; echo "${MODELS[*]}")" || \
+        echo "[warn] TPS/latency plotting failed (install pandas + matplotlib)"
+else
+    echo "[warn] plotting script not found: ${ROOT_DIR}/analysis/plot_tps_latency.py"
+fi

@@ -6,22 +6,26 @@ in the TEEShard paper.
 ## Quick Start
 
 ```bash
-# 1. Create your secrets file (never commit this!)
-cp cluster_secrets.env.example cluster_secrets.env
-# Edit: add your machine IPs, SSH username, and any SSH key path
+# 1. Stage the binaries (setup.sh already does this after a build)
+bash stage_artifacts.sh
 
-# 2. Edit experiment parameters
+# 2. Create your secrets file (never commit this!)
+cp cluster_secrets.env.example cluster_secrets.env
+# Edit HOSTS_CSV, KEY_FILE (SSH private key), REMOTE_USER
+
+# 3. Edit experiment parameters
 vim cluster_experiment.env
 
-# 3. Sync binaries to remote nodes
+# 4. Sync binaries to remote nodes
 bash sync_nodes.sh
 
-# 4. Run the experiment matrix
+# 5. Run the experiment matrix
 bash cluster_experiment_auto.sh cluster_experiment.env
 
-# 5. Plot results
+# 6. Plot results (needs pandas + matplotlib)
+python3 -m pip install pandas matplotlib
 cd analysis
-python3 plot_tps_latency.py
+python3 plot_tps_latency.py --csv ../runtime_stats/experiment_results.csv
 python3 plot_latency_pie.py
 ```
 
@@ -39,6 +43,8 @@ python3 plot_latency_pie.py
 | `run_varying_batchsize.sh` | Varying batch size experiment |
 | `sync_nodes.sh` | Copy binaries to remote nodes |
 | `sync_nodes_tdx.sh` | Sync binaries for TDX-enabled machines |
+| `stage_artifacts.sh` | Copy `build/` outputs + liberasurecode `.so` into `scripts/` (run automatically by the runners when needed) |
+| `calc_node_shards.py` | Hypergeometric shard sizing: `--model gearbox --total-nodes 1000 --field shards` |
 | `append_csv.py` | Aggregate per-run measurements into `experiment_results.csv` (includes `Block_TPS`, `EC_Encode_ms`, `EC_Elapsed_ms`, `Raft_Quorum_ms`) |
 | `scalability/_lib.sh` | Shared `run_one_model()` helper used by the fault-injection runners |
 
@@ -72,6 +78,10 @@ chunks held by other shards).
 ### Deployment
 
 `deployment/` contains scripts for Aliyun ECS cloud deployment automation.
+`deployment/init.sh` provisions a node (apt packages + `setup.sh deps`); the
+SGX/DCAP stack is installed only if the vendor packages are present locally.
+All paths resolve relative to the script, so the deployment directory can live
+anywhere.
 
 ## Shard Recovery Run
 
