@@ -149,6 +149,11 @@ message CommitRequest {
     required string group_id = 10;
     required string peer_id = 11;
     required string tx_id = 1;
+    // Phase marker for the source shard's own log records:
+    //   false = DECISION record (durable, no client reply)
+    //   true  = FINALIZE record (participant acked; reply the client)
+    // Participant-bound RPCs always carry false.
+    optional bool finalize = 2 [default = false];
 };
 
 message CommitResponse {
@@ -160,6 +165,7 @@ message AbortRequest {
     required string group_id = 10;
     required string peer_id = 11;
     required string tx_id = 1;
+    optional bool finalize = 2 [default = false];
 };
 
 message AbortResponse {

@@ -21,6 +21,9 @@
 #include <unordered_map>
 #include <map>
 #include <mutex>
+#include <condition_variable>
+#include <cstdint>
+#include <chrono>
 #include <fstream>
 #include <vector>
 #include <algorithm>
@@ -76,6 +79,11 @@ DEFINE_bool(recover_from_ec, false,
     "Used for shard-recovery fault-injection experiments. "
     "Requires -enable_ec=true and valid -all_conf.");
 
+
+DEFINE_int32(two_pc_apply_wait_ms, 1500,
+             "How long a Prepare/Commit/Abort RPC waits for its record to be "
+             "applied before refusing the ack. Must stay below "
+             "-two_pc_rpc_timeout_ms so the coordinator can retry cleanly.");
 
 bvar::LatencyRecorder g_server_latency("server_tx_latency");
 bvar::LatencyRecorder g_commit_latency("server_commit_latency");
@@ -693,7 +701,80 @@ public:
             out << kv.first << " " << kv.second.balance << " " << kv.second.nonce << std::endl;
         }
         out.close();
+        save_twopc_state(writer->get_path() + "/twopc.bin");
         done->Run();
+    }
+
+    void save_twopc_state(const std::string& path) {
+        std::ofstream out(path, std::ios::binary);
+        if (!out) {
+            LOG(WARNING) << "Failed to write " << path;
+            return;
+        }
+        out.write("TSH2PC01", 8);
+        uint32_t pending = (uint32_t)_pending_2pc_txs.size();
+        out.write((const char*)&pending, 4);
+        for (auto& kv : _pending_2pc_txs) {
+            std::string txbuf;
+            kv.second.SerializeToString(&txbuf);
+            uint32_t idlen = (uint32_t)kv.first.size();
+            out.write((const char*)&idlen, 4);
+            out.write(kv.first.data(), idlen);
+            uint32_t tlen = (uint32_t)txbuf.size();
+            out.write((const char*)&tlen, 4);
+            out.write(txbuf.data(), tlen);
+        }
+        uint32_t decided = (uint32_t)_decided_2pc.size();
+        out.write((const char*)&decided, 4);
+        for (auto& kv : _decided_2pc) {
+            uint32_t idlen = (uint32_t)kv.first.size();
+            out.write((const char*)&idlen, 4);
+            out.write(kv.first.data(), idlen);
+            int8_t st = (int8_t)kv.second;
+            out.write((const char*)&st, 1);
+        }
+    }
+
+    bool load_twopc_state(const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) {
+            return false;
+        }
+        char magic[8];
+        in.read(magic, 8);
+        if (!in || std::string(magic, 8) != std::string("TSH2PC01", 8)) {
+            LOG(WARNING) << "twopc.bin: bad magic, ignoring " << path;
+            return false;
+        }
+        auto rd_u32 = [&in](uint32_t* v) -> bool { return (bool)in.read((char*)v, 4); };
+        uint32_t pending = 0;
+        if (!rd_u32(&pending)) return false;
+        for (uint32_t i = 0; i < pending; ++i) {
+            uint32_t idlen = 0;
+            if (!rd_u32(&idlen) || idlen > (1u << 20)) return false;
+            std::string id(idlen, '\0');
+            if (!in.read(&id[0], idlen)) return false;
+            uint32_t tlen = 0;
+            if (!rd_u32(&tlen) || tlen > (1u << 20)) return false;
+            std::string txbuf(tlen, '\0');
+            if (!in.read(&txbuf[0], tlen)) return false;
+            Transaction tx;
+            if (tx.ParseFromString(txbuf)) {
+                _pending_2pc_txs[id] = tx;
+            }
+        }
+        uint32_t decided = 0;
+        if (!rd_u32(&decided)) return false;
+        for (uint32_t i = 0; i < decided; ++i) {
+            uint32_t idlen = 0;
+            if (!rd_u32(&idlen) || idlen > (1u << 20)) return false;
+            std::string id(idlen, '\0');
+            if (!in.read(&id[0], idlen)) return false;
+            int8_t st = 0;
+            if (!in.read((char*)&st, 1)) return false;
+            _decided_2pc[id] = (int)st;
+        }
+        return true;
     }
 
     int on_snapshot_load(braft::SnapshotReader* reader) {
@@ -714,6 +795,7 @@ public:
             in >> acc >> bal >> nonce;
             _accounts[acc] = {bal, nonce};
         }
+        load_twopc_state(reader->get_path() + "/twopc.bin");
         return 0;
     }
 
@@ -721,7 +803,50 @@ public:
         _leader_term.store(term, std::memory_order_release);
         // Re-drive reference-committee work this leader has not yet acted on.
         ref_on_leader_start();
-        // LOG(INFO) << "Leader start at term " << term;
+
+        // [2PC recovery] Undecided -> COMMIT was never sent (the decision is
+        // written before delivery), so abort is safe. Decided -> re-drive the
+        // recorded outcome and never flip it.
+        std::vector<FinishLaunch> launches;
+        std::vector<std::string> undecided_aborts;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            for (auto& kv : _pending_2pc_txs) {
+                const Transaction& tx = kv.second;
+                if (tx.receiver_shard() == FLAGS_group) {
+                    continue;   // participant-side prepare: the coordinator owns it
+                }
+                std::string target_conf = FLAGS_peer_conf;
+                auto cit = _shard_confs.find(tx.receiver_shard());
+                if (cit != _shard_confs.end()) {
+                    target_conf = cit->second;
+                }
+                auto dit = _decided_2pc.find(kv.first);
+                if (dit != _decided_2pc.end()) {
+                    launches.push_back(FinishLaunch{kv.first, tx.receiver_shard(),
+                                                    target_conf, dit->second > 0});
+                } else {
+                    AbortRequest a;
+                    a.set_tx_id(kv.first);
+                    a.set_finalize(false);
+                    std::string data;
+                    a.SerializeToString(&data);
+                    undecided_aborts.push_back(data);
+                }
+            }
+        }
+        for (auto& data : undecided_aborts) {
+            _node->block_producer()->add_abort(data);
+        }
+        for (auto& l : launches) {
+            _node->transaction_coordinator()->finish(
+                l.tx_id, l.receiver_shard, l.target_conf, l.committed);
+        }
+        if (!launches.empty() || !undecided_aborts.empty()) {
+            LOG(INFO) << "[2PC-Recovery] term=" << term
+                      << " re-drive=" << launches.size()
+                      << " abort-undecided=" << undecided_aborts.size();
+        }
     }
 
     void on_leader_stop(const butil::Status& status) {
@@ -1242,6 +1367,13 @@ private:
         replies->clear();
     }
 
+    struct FinishLaunch {
+        std::string tx_id;
+        std::string receiver_shard;
+        std::string target_conf;
+        bool committed;
+    };
+
     void process_block(const Block& block) {
         std::unique_lock<std::mutex> lock(_mutex);
         struct CoordinatorLaunch {
@@ -1251,6 +1383,7 @@ private:
             std::string target_conf;
         };
         std::vector<CoordinatorLaunch> coordinator_launches;
+        std::vector<FinishLaunch> finish_launches;
         std::vector<ClientReply> client_replies;
         // [height] The commit slot advances only on apply. Block build reads it
         // with load()+1, so a block produced but not yet applied keeps the
@@ -1312,9 +1445,9 @@ private:
         for (const auto& req : block.commits()) {
             if (_pending_2pc_txs.count(req.tx_id())) {
                 Transaction tx = _pending_2pc_txs[req.tx_id()];
-                _pending_2pc_txs.erase(req.tx_id());
 
                 if (tx.receiver_shard() == FLAGS_group) {
+                    _pending_2pc_txs.erase(req.tx_id());
                     // [Participant] 作为真实的接收方，为目标账户充值
                     int64_t apply_start_us = butil::gettimeofday_us();
                     _accounts[tx.receiver()].balance += tx.amount();
@@ -1397,8 +1530,27 @@ private:
                     LOG(INFO) << "  [2PC] Commit " << req.tx_id()
                               << ". Credited " << tx.amount() << " to " << tx.receiver()
                               << ". New Balance: " << _accounts[tx.receiver()].balance;
+                } else if (!req.finalize()) {
+                    // [Coordinator] DECISION=COMMIT, now durable in this
+                    // shard's log. Keep the pending entry (survives a leader
+                    // change) and start delivery; the client is NOT replied.
+                    if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
+                        _decided_2pc[req.tx_id()] = 1;
+                        std::string target_conf = FLAGS_peer_conf;
+                        auto cit = _shard_confs.find(tx.receiver_shard());
+                        if (cit != _shard_confs.end()) {
+                            target_conf = cit->second;
+                        }
+                        finish_launches.push_back(
+                            FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, true});
+                    } else {
+                        LOG(INFO) << "  [2PC] duplicate COMMIT decision ignored tx=" << req.tx_id();
+                    }
                 } else {
-                    // [Coordinator] 作为发送方，这个是已完成的自我清理指令，无需操作
+                    // [Coordinator] FINALIZE: participant durably applied the
+                    // commit. Reply the client and clear the state.
+                    _pending_2pc_txs.erase(req.tx_id());
+                    _decided_2pc.erase(req.tx_id());
                     //
                     // [Source-side E2E] This is the instant the client is
                     // actually answered, so this span is what the client
@@ -1441,7 +1593,9 @@ private:
                     queue_client_reply_locked(req.tx_id(), true, "Cross-shard tx committed successfully", &client_replies);
                 }
             } else {
-                LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
+                if (!req.finalize()) {
+                    LOG(WARNING) << "  [2PC] Commit failed: Tx " << req.tx_id() << " not found in pending.";
+                }
             }
         }
 
@@ -1449,15 +1603,30 @@ private:
         for (const auto& req : block.aborts()) {
             if (_pending_2pc_txs.count(req.tx_id())) {
                 Transaction tx = _pending_2pc_txs[req.tx_id()];
-                _pending_2pc_txs.erase(req.tx_id());
 
                 if (tx.receiver_shard() == FLAGS_group) {
                     // [Participant] 本地回滚丢弃，不操作资金
+                    _pending_2pc_txs.erase(req.tx_id());
                     LOG(INFO) << "  [2PC] Participant Abort " << req.tx_id();
+                } else if (!req.finalize()) {
+                    if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
+                        _decided_2pc[req.tx_id()] = -1;
+                        _accounts[tx.sender()].balance += tx.amount();
+                        std::string target_conf = FLAGS_peer_conf;
+                        auto cit = _shard_confs.find(tx.receiver_shard());
+                        if (cit != _shard_confs.end()) {
+                            target_conf = cit->second;
+                        }
+                        finish_launches.push_back(
+                            FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, false});
+                        LOG(INFO) << "  [2PC] Coordinator abort-refund tx=" << req.tx_id() << " to " << tx.sender();
+                    } else {
+                        LOG(INFO) << "  [2PC] duplicate ABORT decision ignored tx=" << req.tx_id();
+                    }
                 } else {
-                    // [关键修复: Coordinator 退款] 跨分片交易失败，作为发送方必须退款
-                    _accounts[tx.sender()].balance += tx.amount();
-                    LOG(INFO) << "  [2PC] Coordinator self-abort refunded tx=" << req.tx_id() << " to " << tx.sender();
+                    _pending_2pc_txs.erase(req.tx_id());
+                    _decided_2pc.erase(req.tx_id());
+                    queue_client_reply_locked(req.tx_id(), false, "Cross-shard tx aborted", &client_replies);
                 }
             }
         }
@@ -1561,6 +1730,7 @@ private:
             }
         }
 
+        _2pc_cv.notify_all();
         lock.unlock();
         // Reference-committee hops run outside the FSM lock, each on its own
         // bthread, so a WAN round trip never stalls apply.
@@ -1572,6 +1742,10 @@ private:
                 launch.tx_data,
                 launch.receiver_shard,
                 launch.target_conf);
+        }
+        for (const auto& l : finish_launches) {
+            _node->transaction_coordinator()->finish(
+                l.tx_id, l.receiver_shard, l.target_conf, l.committed);
         }
     }
     void on_prepare(const braft::PrepareRequest& request, braft::PrepareResponse* response, google::protobuf::Closure* done) override {
@@ -1610,7 +1784,22 @@ private:
         }
         *app_req.mutable_tx() = tx;
         add_prepare_request(app_req);
-        response->set_vote(true);
+        // A vote may only be sent once the prepare record is durable.
+        bool applied = false;
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            applied = _2pc_cv.wait_for(
+                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
+                [this, &request]() {
+                    return _pending_2pc_txs.count(request.tx_id()) > 0;
+                });
+        }
+        if (applied) {
+            response->set_vote(true);
+        } else {
+            response->set_vote(false);
+            response->set_message("Prepare not committed before timeout");
+        }
     }
 
     void on_commit(const braft::CommitRequest& request, braft::CommitResponse* response, google::protobuf::Closure* done) override {
@@ -1622,7 +1811,19 @@ private:
         transaction::CommitRequest app_req;
         app_req.set_tx_id(request.tx_id());
         add_commit_request(app_req);
-        response->set_success(true);
+        bool applied = false;
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            applied = _2pc_cv.wait_for(
+                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
+                [this, &request]() {
+                    return _pending_2pc_txs.count(request.tx_id()) == 0;
+                });
+        }
+        response->set_success(applied);
+        if (!applied) {
+            LOG(WARNING) << "2PC commit not applied before timeout tx=" << request.tx_id();
+        }
     }
 
     void on_abort(const braft::AbortRequest& request, braft::AbortResponse* response, google::protobuf::Closure* done) override {
@@ -1634,7 +1835,19 @@ private:
         transaction::AbortRequest app_req;
         app_req.set_tx_id(request.tx_id());
         add_abort_request(app_req);
-        response->set_success(true);
+        bool applied = false;
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            applied = _2pc_cv.wait_for(
+                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
+                [this, &request]() {
+                    return _pending_2pc_txs.count(request.tx_id()) == 0;
+                });
+        }
+        response->set_success(applied);
+        if (!applied) {
+            LOG(WARNING) << "2PC abort not applied before timeout tx=" << request.tx_id();
+        }
     }
 
     friend class BlockchainServiceImpl;
@@ -1652,6 +1865,10 @@ private:
     std::mutex _mutex;
     std::unordered_map<std::string, AccountState> _accounts;
     std::unordered_map<std::string, Transaction> _pending_2pc_txs;
+    // tx_id -> 1 (COMMIT decision) / -1 (ABORT decision). Present only between
+    // the DECISION record applying and the FINALIZE record applying.
+    std::unordered_map<std::string, int> _decided_2pc;
+    std::condition_variable _2pc_cv;
     std::unordered_map<std::string, std::string> _shard_confs;
 
     // --- AHL reference committee (R) ---

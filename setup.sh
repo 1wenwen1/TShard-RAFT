@@ -15,7 +15,10 @@ DEPS_DIR="${HOME}/.local"
 
 install_deps() {
     echo "=== [1/4] Installing system packages ==="
-    sudo apt-get update -qq
+    # A stale/partial index is the most common CI failure: refresh visibly and
+    # retry instead of letting -qq swallow source errors.
+    sudo apt-get clean
+    sudo apt-get -o Acquire::Retries=3 update
     sudo apt-get install -y \
         build-essential \
         cmake \
@@ -27,6 +30,7 @@ install_deps() {
         libprotobuf-dev \
         protobuf-compiler \
         libgflags-dev \
+        libunwind-dev \
         libgoogle-glog-dev \
         libleveldb-dev \
         libabsl-dev \

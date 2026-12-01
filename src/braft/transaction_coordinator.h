@@ -34,10 +34,20 @@ public:
 
     void start(const std::string& tx_id, const std::string& tx_data, const std::string& target_shard, const std::string& peer_conf);
 
+    // Second half of a DECIDED cross-shard tx. The decision record is already
+    // durable in the source shard's log; this delivers Commit/Abort to the
+    // participant until it is durably applied there, then enqueues the
+    // FINALIZE record (which replies the client and clears the pending state).
+    // Safe to call repeatedly: delivery is idempotent on the participant.
+    void finish(const std::string& tx_id, const std::string& target_shard,
+                const std::string& peer_conf, bool committed);
+
     // Internal use
     void run_coordinator(std::string tx_id, std::string tx_data, std::string target_shard, std::string peer_conf);
 
 private:
+    static void* finish_thread(void* arg);
+
     NodeImpl* _node;
 
     // Channel cache: reuse brpc channels to avoid per-transaction TCP connection

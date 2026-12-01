@@ -172,3 +172,67 @@ the full paper experiment matrix from this repository alone.
   2. `bash scripts/verify_artifact.sh` (linux symbols must all pass).
   3. 3-host `MODEL_LIST=default,gearbox,ahl_ref` smoke run.
   4. `package_and_build_on_tdx.sh <TDX_IP>` then `sync_nodes_tdx.sh`.
+
+---
+
+## 2026-12-01 — P0: 2PC correctness (decision-first, durable, recoverable)
+
+Scope: fix the cross-shard 2PC failures found in the reviewer gap analysis.
+No protocol signatures/certificates yet (that is P1); this milestone makes the
+existing 2PC safe under crashes.
+
+### The defect
+The old coordinator sent Commit to the participant, then wrote its own
+self-commit record, and reported success even when commit delivery failed
+(`transaction_coordinator.cpp:151-183`). Prepare/Commit RPCs were acknowledged
+as soon as the record was *enqueued*, not applied; and neither the pending map
+nor the decision survived a restart (`_pending_2pc_txs` was memory-only and
+absent from `state.bin`).
+
+### The new protocol (per transaction)
+1. Source shard applies the tx (debit) and starts the coordinator.
+2. Coordinator PREPAREs the participant. The participant answers only after
+   its prepare record is APPLIED (durable).
+3. The prepare outcome is the DECISION. It is written to the source shard's
+   own Raft log first as a Commit/Abort record with `finalize=false`.
+4. Only when that record APPLIES does the FSM call
+   `TransactionCoordinator::finish()`, which delivers Commit/Abort to the
+   participant until it is durably applied, then enqueues a FINALIZE record
+   (`finalize=true`). The client is replied at FINALIZE.
+5. Undecided pending => commit was never sent => abort is safe.
+   Decided pending => re-drive the recorded outcome and never flip it.
+6. `on_leader_start` re-drives every pending/decided tx; undecided ones get an
+   abort decision.
+7. `twopc.bin` (next to `state.bin`) persists the pending and decided maps.
+
+### Files
+- `src/braft/raft.proto`, `benchmark/transaction.proto`: `finalize` phase flag
+  (field 2, shared by the wire and block payload messages).
+- `src/braft/transaction_coordinator.{h,cpp}`: prepare-only coordinator;
+  `finish()` + `two_pc_finish_timeout_ms`; no false success.
+- `benchmark/server.cpp`, `benchmark/server_ahlref.cpp`:
+  apply-before-ack waits, decision/finalize branches, leader-start re-drive,
+  twopc.bin snapshot, `two_pc_apply_wait_ms`.
+- `setup.sh`: apt hardening (visible update + retries + explicit libunwind-dev)
+  so the CI runner cannot fail on a stale index.
+- `scripts/dev/two_pc_model_test.py`: 18-scenario model test of the rules above.
+
+### Verification
+- `protoc` 29.3 compiles `raft.proto` and `transaction.proto` (the generated
+  headers align the `finalize` field).
+- Brace/paren balance of both servers and the coordinator is 0.
+- `scripts/verify_artifact.sh --static` passes.
+- `python3 scripts/dev/two_pc_model_test.py` -> 18 scenarios pass. The model
+  checks: no double credit/refund, no refund after a commit decision, no credit
+  after an abort decision, no false client success, exact balance conservation,
+  and no pending tx after recovery, for a crash at every step of both paths.
+- **Not verified locally**: C++ compilation (no toolchain here).
+
+### Remote verification
+1. `bash setup.sh && bash run_local.sh 3 3 30`.
+2. Cross-shard run with `CROSS_RATIO>0`; confirm `E2E-Latency cross-commit`
+   still appears and `Block_TPS` parses.
+3. Kill the source-shard leader during a cross-shard burst; confirm
+   `[2PC-Recovery]` logs, transactions finish, and balances are conserved
+   (client success count equals receiver credit count).
+4. Restart a node and confirm `twopc.bin` is written/read (snapshot interval).
