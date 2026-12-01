@@ -48,6 +48,11 @@ copy_bin "${BUILD_DIR}/benchmark/transaction_server" "${SCRIPT_DIR}/transaction_
 copy_bin "${BUILD_DIR}/benchmark/transaction_client" "${SCRIPT_DIR}/transaction_client"
 copy_bin "${BUILD_DIR}/tools/braft_cli" "${SCRIPT_DIR}/bin/braft_cli"
 
+# AHL reference committee binary: optional (only built by the ahlref target).
+if [ -f "${BUILD_DIR}/benchmark/transaction_server_ahlref" ]; then
+    copy_bin "${BUILD_DIR}/benchmark/transaction_server_ahlref" "${SCRIPT_DIR}/transaction_server_ahlref"
+fi
+
 # liberasurecode is linked dynamically and setup.sh installs it outside the
 # default loader path, so ship the runtime .so next to the binaries. The runners
 # already put ${LOCAL_WORK_DIR}/libs and ${WORK_DIR}/libs on LD_LIBRARY_PATH.
