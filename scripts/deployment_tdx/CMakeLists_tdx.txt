@@ -1,0 +1,77 @@
+cmake_minimum_required(VERSION 3.10)
+project(transaction LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+find_package(Protobuf REQUIRED)
+find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(ZLIB REQUIRED)
+
+# The staging layout is /root/braft by default (package_and_build_on_tdx.sh
+# builds exactly that tree). Both knobs are CACHE variables so a different
+# layout can be selected with -D without editing this file. build_on_tdx.sh
+# still rewrites the literal default paths below, which keeps the old flow
+# working unchanged.
+set(BRAFT_SRC_DIR "/root/braft" CACHE PATH "braft source tree")
+set(GFLAGS_LIB  /usr/lib64/libgflags.so)
+set(LEVELDB_LIB /usr/lib64/libleveldb.so)
+set(BRPC_LIB    /usr/local/lib64/libbrpc.a)
+set(BRAFT_LIB   "/root/braft/build/output/lib/libbraft.a" CACHE FILEPATH "libbraft.a")
+set(ERASURECODE_LIB /usr/lib64/liberasurecode.so)
+
+include_directories(/usr/include/gflags)
+include_directories(/usr/include/leveldb)
+include_directories(/usr/local/include)
+include_directories(/root/braft/src)
+if(NOT BRAFT_SRC_DIR STREQUAL "/root/braft")
+    include_directories(${BRAFT_SRC_DIR}/src)
+endif()
+include_directories(${CMAKE_CURRENT_BINARY_DIR})
+
+# Build WITHOUT glog (brpc/braft native default). server.cpp's InitGoogleLogging
+# and FLAGS_logtostderr are patched out by build_on_tdx.sh; the only google::
+# symbol kept is ParseCommandLineFlags which is gflags, not glog.
+
+set(PROTOC_EXECUTABLE /usr/bin/protoc)
+add_custom_command(
+    OUTPUT transaction.pb.cc transaction.pb.h
+    COMMAND ${PROTOC_EXECUTABLE}
+    ARGS --cpp_out=${CMAKE_CURRENT_BINARY_DIR} -I${CMAKE_CURRENT_SOURCE_DIR} transaction.proto
+    DEPENDS transaction.proto
+    VERBATIM
+)
+set(PROTO_SRC transaction.pb.cc)
+
+add_executable(transaction_client client.cpp ${PROTO_SRC})
+add_executable(transaction_server server.cpp ${PROTO_SRC})
+
+set(COMMON_LIBS
+    ${BRAFT_LIB}
+    ${BRPC_LIB}
+    ${PROTOBUF_LIBRARIES}
+    ${LEVELDB_LIB}
+    ${GFLAGS_LIB}
+    OpenSSL::SSL
+    OpenSSL::Crypto
+    ZLIB::ZLIB
+    ${ERASURECODE_LIB}
+    Threads::Threads
+    dl
+)
+
+target_link_libraries(transaction_client ${COMMON_LIBS})
+target_link_libraries(transaction_server ${COMMON_LIBS})
+
+target_compile_definitions(transaction_server PRIVATE
+    "PROTOBUF_NAMESPACE_OPEN=namespace google { namespace protobuf {"
+    "PROTOBUF_NAMESPACE_CLOSE=} }"
+    "PROTOBUF_NAMESPACE_ID=google::protobuf"
+)
+target_compile_definitions(transaction_client PRIVATE
+    "PROTOBUF_NAMESPACE_OPEN=namespace google { namespace protobuf {"
+    "PROTOBUF_NAMESPACE_CLOSE=} }"
+    "PROTOBUF_NAMESPACE_ID=google::protobuf"
+)
