@@ -22,7 +22,6 @@
 #include <unordered_map>
 #include <map>
 #include <mutex>
-#include <condition_variable>
 #include <cstdint>
 #include <chrono>
 #include <fstream>
@@ -1757,7 +1756,6 @@ private:
             }
         }
 
-        _2pc_cv.notify_all();
         lock.unlock();
         // Reference-committee hops run outside the FSM lock, each on its own
         // bthread, so a WAN round trip never stalls apply.
@@ -1819,15 +1817,11 @@ private:
         *app_req.mutable_tx() = tx;
         add_prepare_request(app_req);
         // A vote may only be sent once the prepare record is durable.
-        bool applied = false;
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            applied = _2pc_cv.wait_for(
-                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
-                [this, &request]() {
-                    return _pending_2pc_txs.count(request.tx_id()) > 0;
-                });
-        }
+        bool applied = wait_2pc_predicate(
+            [this, &request]() {
+                return _pending_2pc_txs.count(request.tx_id()) > 0;
+            },
+            FLAGS_two_pc_apply_wait_ms);
         if (applied) {
             response->set_vote(true);
         } else {
@@ -1845,15 +1839,11 @@ private:
         transaction::CommitRequest app_req;
         app_req.set_tx_id(request.tx_id());
         add_commit_request(app_req);
-        bool applied = false;
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            applied = _2pc_cv.wait_for(
-                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
-                [this, &request]() {
-                    return _pending_2pc_txs.count(request.tx_id()) == 0;
-                });
-        }
+        bool applied = wait_2pc_predicate(
+            [this, &request]() {
+                return _pending_2pc_txs.count(request.tx_id()) == 0;
+            },
+            FLAGS_two_pc_apply_wait_ms);
         response->set_success(applied);
         if (!applied) {
             LOG(WARNING) << "2PC commit not applied before timeout tx=" << request.tx_id();
@@ -1869,15 +1859,11 @@ private:
         transaction::AbortRequest app_req;
         app_req.set_tx_id(request.tx_id());
         add_abort_request(app_req);
-        bool applied = false;
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            applied = _2pc_cv.wait_for(
-                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
-                [this, &request]() {
-                    return _pending_2pc_txs.count(request.tx_id()) == 0;
-                });
-        }
+        bool applied = wait_2pc_predicate(
+            [this, &request]() {
+                return _pending_2pc_txs.count(request.tx_id()) == 0;
+            },
+            FLAGS_two_pc_apply_wait_ms);
         response->set_success(applied);
         if (!applied) {
             LOG(WARNING) << "2PC abort not applied before timeout tx=" << request.tx_id();
@@ -1903,7 +1889,24 @@ private:
     // tx_id -> 1 (COMMIT decision) / -1 (ABORT decision). Present only between
     // the DECISION record applying and the FINALIZE record applying.
     std::unordered_map<std::string, int> _decided_2pc;
-    std::condition_variable _2pc_cv;
+    // Yield the brpc bthread while waiting for an FSM apply (never block an OS
+    // worker thread on std::condition_variable::wait_for, which starves Raft).
+    template <typename Pred>
+    bool wait_2pc_predicate(Pred pred, int64_t timeout_ms) {
+        const int64_t deadline_us = butil::gettimeofday_us() + timeout_ms * 1000LL;
+        while (true) {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (pred()) {
+                    return true;
+                }
+            }
+            if (butil::gettimeofday_us() >= deadline_us) {
+                return false;
+            }
+            bthread_usleep(1000);
+        }
+    }
     std::unordered_map<std::string, std::string> _shard_confs;
 
     // --- AHL reference committee (R) ---
@@ -2331,8 +2334,6 @@ int main(int argc, char* argv[]) {
     (void)FLAGS_gearbox_quorum_ratio;
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
-    google::InitGoogleLogging(argv[0]);
-    FLAGS_logtostderr = true;
     if (FLAGS_is_ref_committee) {
         LOG(INFO) << "[RefCommittee] starting as reference committee member group="
                   << FLAGS_ref_group << " members=" << FLAGS_ref_conf;

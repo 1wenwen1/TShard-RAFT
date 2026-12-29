@@ -20,7 +20,6 @@
 #include <unordered_map>
 #include <map>
 #include <mutex>
-#include <condition_variable>
 #include <cstdint>
 #include <chrono>
 #include <fstream>
@@ -1416,7 +1415,6 @@ private:
             }
         }
 
-        _2pc_cv.notify_all();
         lock.unlock();
         run_client_replies(&client_replies);
         for (const auto& launch : coordinator_launches) {
@@ -1464,32 +1462,29 @@ private:
             // this shard's Raft log. Waiting here makes a lost prepare
             // impossible: the coordinator cannot commit on a vote that was
             // never applied.
-            bool applied = false;
+            bool applied = wait_2pc_predicate(
+                [this, &request]() {
+                    return _pending_2pc_txs.count(request.tx_id()) > 0 ||
+                           _applied_2pc_outcomes.count(request.tx_id()) > 0;
+                },
+                FLAGS_two_pc_apply_wait_ms);
             bool already_finalized = false;
             bool proof_ok = false;
             braft::TwoPCProof proof_copy;
-            {
-                std::unique_lock<std::mutex> lock(_mutex);
-                applied = _2pc_cv.wait_for(
-                    lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
-                    [this, &request]() {
-                        return _pending_2pc_txs.count(request.tx_id()) > 0 ||
-                               _applied_2pc_outcomes.count(request.tx_id()) > 0;
-                    });
-                if (applied) {
-                    if (_applied_2pc_outcomes.count(request.tx_id()) > 0) {
-                        already_finalized = true;
-                    } else {
-                        auto pit = _2pc_proofs.find(request.tx_id());
-                        if (pit != _2pc_proofs.end() &&
-                            braft::rpc_auth::verify_twopc_proof(
-                                pit->second, request.tx_id(),
-                                braft::rpc_auth::TWOPC_PROOF_PREPARE, FLAGS_group) &&
-                            (!FLAGS_enable_ec || !pit->second.has_ec_acked() ||
-                             pit->second.ec_acked() >= FLAGS_EC_K)) {
-                            proof_copy = pit->second;
-                            proof_ok = true;
-                        }
+            if (applied) {
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (_applied_2pc_outcomes.count(request.tx_id()) > 0) {
+                    already_finalized = true;
+                } else {
+                    auto pit = _2pc_proofs.find(request.tx_id());
+                    if (pit != _2pc_proofs.end() &&
+                        braft::rpc_auth::verify_twopc_proof(
+                            pit->second, request.tx_id(),
+                            braft::rpc_auth::TWOPC_PROOF_PREPARE, FLAGS_group) &&
+                        (!FLAGS_enable_ec || !pit->second.has_ec_acked() ||
+                         pit->second.ec_acked() >= FLAGS_EC_K)) {
+                        proof_copy = pit->second;
+                        proof_ok = true;
                     }
                 }
             }
@@ -1537,16 +1532,12 @@ private:
         add_commit_request(app_req);
         // Ack ONLY once the tombstone confirms COMMIT was durably applied
         // (never treat "absent from _pending_2pc_txs" as committed).
-        bool applied = false;
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            applied = _2pc_cv.wait_for(
-                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
-                [this, &request]() {
-                    auto it = _applied_2pc_outcomes.find(request.tx_id());
-                    return it != _applied_2pc_outcomes.end() && it->second == 1;
-                });
-        }
+        bool applied = wait_2pc_predicate(
+            [this, &request]() {
+                auto it = _applied_2pc_outcomes.find(request.tx_id());
+                return it != _applied_2pc_outcomes.end() && it->second == 1;
+            },
+            FLAGS_two_pc_apply_wait_ms);
         response->set_success(applied);
         if (!applied) {
             LOG(WARNING) << "2PC commit not applied before timeout tx=" << request.tx_id();
@@ -1575,16 +1566,12 @@ private:
         app_req.set_tx_id(request.tx_id());
         app_req.set_participant_tombstone(true);
         add_abort_request(app_req);
-        bool applied = false;
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            applied = _2pc_cv.wait_for(
-                lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
-                [this, &request]() {
-                    auto it = _applied_2pc_outcomes.find(request.tx_id());
-                    return it != _applied_2pc_outcomes.end() && it->second == -1;
-                });
-        }
+        bool applied = wait_2pc_predicate(
+            [this, &request]() {
+                auto it = _applied_2pc_outcomes.find(request.tx_id());
+                return it != _applied_2pc_outcomes.end() && it->second == -1;
+            },
+            FLAGS_two_pc_apply_wait_ms);
         response->set_success(applied);
         if (!applied) {
             LOG(WARNING) << "2PC abort not applied before timeout tx=" << request.tx_id();
@@ -1617,8 +1604,24 @@ private:
     // Signed TwoPCProof certificates keyed by tx_id (PREPARE on participant,
     // DECISION_COMMIT/DECISION_ABORT on coordinator).
     std::unordered_map<std::string, braft::TwoPCProof> _2pc_proofs;
-    // Wakes the Prepare/Commit/Abort RPC handlers when a record is applied.
-    std::condition_variable _2pc_cv;
+    // Yield the brpc bthread while waiting for an FSM apply (never block an OS
+    // worker thread on std::condition_variable::wait_for, which starves Raft).
+    template <typename Pred>
+    bool wait_2pc_predicate(Pred pred, int64_t timeout_ms) {
+        const int64_t deadline_us = butil::gettimeofday_us() + timeout_ms * 1000LL;
+        while (true) {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                if (pred()) {
+                    return true;
+                }
+            }
+            if (butil::gettimeofday_us() >= deadline_us) {
+                return false;
+            }
+            bthread_usleep(1000);
+        }
+    }
     std::unordered_map<std::string, std::string> _shard_confs;
     
     // Timing maps for closed, fine-grained E2E measurement.
@@ -1848,8 +1851,6 @@ int main(int argc, char* argv[]) {
     (void)FLAGS_gearbox_quorum_ratio;
     // Parse gflags
     google::ParseCommandLineFlags(&argc, &argv, true);
-    google::InitGoogleLogging(argv[0]);
-    FLAGS_logtostderr = true;
     // FLAGS_minloglevel = 0;
     // FLAGS_v = 4;
     // brpc
