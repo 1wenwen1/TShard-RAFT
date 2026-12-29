@@ -15,6 +15,7 @@
 // Authors: Zhangyi Chen(chenzhangyi01@baidu.com)
 
 #include "braft/file_service.h"
+#include "braft/crypto_auth.h"
 
 #include <inttypes.h>
 #include <stack>
@@ -34,8 +35,16 @@ void FileServiceImpl::get_file(::google::protobuf::RpcController* controller,
                                ::braft::GetFileResponse* response,
                                ::google::protobuf::Closure* done) {
     scoped_refptr<FileReader> reader;
-    brpc::ClosureGuard done_gurad(done);
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "GetFileRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [cntl, response]() {
+        return rpc_auth::sign(response, cntl->response_attachment());
+    });
+    brpc::ClosureGuard done_gurad(done);
     std::unique_lock<raft_mutex_t> lck(_mutex);
     Map::const_iterator iter = _reader_map.find(request->reader_id());
     if (iter == _reader_map.end()) {

@@ -1,4 +1,5 @@
 #include "braft/transaction_coordinator.h"
+#include "braft/crypto_auth.h"
 #include "braft/node.h"
 #include "braft/raft.pb.h"
 #include "braft/route_table.h"
@@ -124,6 +125,11 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
         }
 
         prepare_req.set_peer_id(leader.to_string());
+        if (!rpc_auth::sign(&prepare_req)) {
+            LOG(ERROR) << "2PC Prepare failed to ECDSA-sign request tx=" << tx_id;
+            bthread_usleep(FLAGS_two_pc_retry_backoff_us);
+            continue;
+        }
         RaftService_Stub stub(channel.get());
         brpc::Controller cntl;
         cntl.set_timeout_ms(FLAGS_two_pc_rpc_timeout_ms);
@@ -131,7 +137,25 @@ void TransactionCoordinator::run_coordinator(std::string tx_id, std::string tx_d
         stub.prepare(&cntl, &prepare_req, &response, NULL);
 
         if (!cntl.Failed()) {
+            if (!rpc_auth::verify(response)) {
+                LOG(WARNING) << "2PC Prepare response ECDSA signature verification failed from "
+                             << target_shard << " tx=" << tx_id;
+                bthread_usleep(FLAGS_two_pc_retry_backoff_us);
+                continue;
+            }
             if (response.vote()) {
+                if (FLAGS_require_twopc_proof) {
+                    if (!response.has_prepare_proof() ||
+                        !rpc_auth::verify_twopc_proof(response.prepare_proof(),
+                                                      tx_id,
+                                                      rpc_auth::TWOPC_PROOF_PREPARE,
+                                                      target_shard)) {
+                        LOG(WARNING) << "2PC Prepare response missing/invalid TwoPCProof from "
+                                     << target_shard << " tx=" << tx_id;
+                        bthread_usleep(FLAGS_two_pc_retry_backoff_us);
+                        continue;
+                    }
+                }
                 prepare_ok = true;
                 break;
             } else {
@@ -173,13 +197,15 @@ struct FinishArgs {
     std::string target_shard;
     std::string peer_conf;
     bool committed;
+    std::string proof_data;
 };
 
 void TransactionCoordinator::finish(const std::string& tx_id,
                                     const std::string& target_shard,
                                     const std::string& peer_conf,
-                                    bool committed) {
-    FinishArgs* args = new FinishArgs{this, tx_id, target_shard, peer_conf, committed};
+                                    bool committed,
+                                    const std::string& proof_data) {
+    FinishArgs* args = new FinishArgs{this, tx_id, target_shard, peer_conf, committed, proof_data};
     bthread_t tid;
     if (bthread_start_background(&tid, NULL, finish_thread, args) != 0) {
         LOG(ERROR) << "Fail to start 2PC finish thread for tx=" << tx_id;
@@ -192,6 +218,28 @@ void TransactionCoordinator::finish(const std::string& tx_id,
 void* TransactionCoordinator::finish_thread(void* arg) {
     FinishArgs* args = (FinishArgs*)arg;
     TransactionCoordinator* self = args->coordinator;
+    const int32_t expected_kind = args->committed
+        ? rpc_auth::TWOPC_PROOF_DECISION_COMMIT
+        : rpc_auth::TWOPC_PROOF_DECISION_ABORT;
+    TwoPCProof decision_proof;
+    bool has_proof = false;
+    if (!args->proof_data.empty()) {
+        if (decision_proof.ParseFromString(args->proof_data) &&
+            rpc_auth::verify_twopc_proof(decision_proof,
+                                         args->tx_id,
+                                         expected_kind,
+                                         self->_node->node_id().group_id)) {
+            has_proof = true;
+        } else {
+            LOG(ERROR) << "2PC finish rejected invalid decision proof tx=" << args->tx_id;
+        }
+    }
+    if (FLAGS_require_twopc_proof && !has_proof) {
+        LOG(ERROR) << "2PC finish refused to release decision without valid TwoPCProof tx="
+                   << args->tx_id << " committed=" << args->committed;
+        delete args;
+        return NULL;
+    }
     const int64_t deadline_us =
         butil::gettimeofday_us() + (int64_t)FLAGS_two_pc_finish_timeout_ms * 1000;
     bool acked = false;
@@ -218,19 +266,49 @@ void* TransactionCoordinator::finish_thread(void* arg) {
             req.set_tx_id(args->tx_id);
             req.set_group_id(args->target_shard);
             req.set_peer_id(leader.to_string());
+            if (has_proof) {
+                *req.mutable_decision_proof() = decision_proof;
+            }
+            if (!rpc_auth::sign(&req)) {
+                LOG(ERROR) << "2PC Commit failed to ECDSA-sign request tx=" << args->tx_id;
+                bthread_usleep(FLAGS_two_pc_retry_backoff_us);
+                continue;
+            }
             CommitResponse resp;
             RaftService_Stub stub(channel.get());
             stub.commit(&cntl, &req, &resp, NULL);
-            if (!cntl.Failed() && resp.success()) { acked = true; break; }
+            if (!cntl.Failed()) {
+                if (!rpc_auth::verify(resp)) {
+                    LOG(WARNING) << "2PC Commit response ECDSA verification failed tx=" << args->tx_id;
+                } else if (resp.success()) {
+                    acked = true;
+                    break;
+                }
+            }
         } else {
             AbortRequest req;
             req.set_tx_id(args->tx_id);
             req.set_group_id(args->target_shard);
             req.set_peer_id(leader.to_string());
+            if (has_proof) {
+                *req.mutable_decision_proof() = decision_proof;
+            }
+            if (!rpc_auth::sign(&req)) {
+                LOG(ERROR) << "2PC Abort failed to ECDSA-sign request tx=" << args->tx_id;
+                bthread_usleep(FLAGS_two_pc_retry_backoff_us);
+                continue;
+            }
             AbortResponse resp;
             RaftService_Stub stub(channel.get());
             stub.abort(&cntl, &req, &resp, NULL);
-            if (!cntl.Failed() && resp.success()) { acked = true; break; }
+            if (!cntl.Failed()) {
+                if (!rpc_auth::verify(resp)) {
+                    LOG(WARNING) << "2PC Abort response ECDSA verification failed tx=" << args->tx_id;
+                } else if (resp.success()) {
+                    acked = true;
+                    break;
+                }
+            }
         }
         LOG(WARNING) << "2PC " << (args->committed ? "commit" : "abort")
                      << " not acked yet tx=" << args->tx_id

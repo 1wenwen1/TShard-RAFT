@@ -19,6 +19,7 @@ scripts/bin/
 
 # Runtime
 runtime/
+.derived/
 data/
 output/
 *.log

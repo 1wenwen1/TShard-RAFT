@@ -11,6 +11,7 @@
 #include <braft/transaction_coordinator.h>
 #include <braft/ec_manager.h>
 #include "braft/block_producer.h"
+#include <braft/tx_crypto.h>
 #include <bvar/bvar.h>
 #include "transaction.pb.h"
 #include "ref_committee.h"
@@ -389,17 +390,24 @@ public:
             }
 
             if (block.txs_size() == 0 && block.prepares_size() == 0 &&
-                block.commits_size() == 0 && block.aborts_size() == 0) {
+                block.commits_size() == 0 && block.aborts_size() == 0 &&
+                block.ref_msgs_size() == 0) {
                 return result;
             }
 
             // Setting Protobuf metadata for the block
-            block.mutable_header()->set_height(_block_height.load() + 1);
-            block.mutable_header()->set_timestamp(butil::gettimeofday_us());
-            block.mutable_header()->set_tx_root("root"); 
-            block.mutable_header()->set_state_root("root");
-            block.mutable_header()->set_receipt_root("root");
-            block.mutable_header()->set_parent_hash("hash");
+            std::string parent_hash;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                parent_hash = _last_block_hash.empty()
+                    ? braft::crypto::sha256_string("genesis")
+                    : _last_block_hash;
+            }
+            if (!transaction::auth::fill_and_sign_block_header(
+                    &block, _block_height.load() + 1, butil::gettimeofday_us(), parent_hash)) {
+                LOG(ERROR) << "Failed to ECDSA-sign BlockHeader";
+                return result;
+            }
 
             //Adapt to ZeroOutputStream for Protobuf serialization
             butil::IOBuf data;
@@ -815,6 +823,9 @@ public:
                 const Transaction& tx = kv.second;
                 if (tx.receiver_shard() == FLAGS_group) {
                     continue;   // participant-side prepare: the coordinator owns it
+                }
+                if (_ref.enabled()) {
+                    continue;   // reference committee owns in-flight 2PC decisions
                 }
                 std::string target_conf = FLAGS_peer_conf;
                 auto cit = _shard_confs.find(tx.receiver_shard());
@@ -1388,7 +1399,14 @@ private:
         // [height] The commit slot advances only on apply. Block build reads it
         // with load()+1, so a block produced but not yet applied keeps the
         // same slot and its EC chunk key stays stable.
+        if (!transaction::auth::verify_block(block)) {
+            LOG(ERROR) << "Block verification/ECDSA signature failed shard=" << FLAGS_group
+                       << " height=" << block.header().height();
+            return;
+        }
         _block_height.store(block.header().height());
+        _last_block_hash = braft::crypto::sha256_string(
+            transaction::auth::canonical(block.header()));
 
         // [Block-TPS] Log committed block stats for block-based TPS measurement.
         // Counted BEFORE processing so we capture the exact block composition.
@@ -1536,13 +1554,15 @@ private:
                     // change) and start delivery; the client is NOT replied.
                     if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
                         _decided_2pc[req.tx_id()] = 1;
-                        std::string target_conf = FLAGS_peer_conf;
-                        auto cit = _shard_confs.find(tx.receiver_shard());
-                        if (cit != _shard_confs.end()) {
-                            target_conf = cit->second;
+                        if (is_leader() && !_ref.enabled()) {
+                            std::string target_conf = FLAGS_peer_conf;
+                            auto cit = _shard_confs.find(tx.receiver_shard());
+                            if (cit != _shard_confs.end()) {
+                                target_conf = cit->second;
+                            }
+                            finish_launches.push_back(
+                                FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, true});
                         }
-                        finish_launches.push_back(
-                            FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, true});
                     } else {
                         LOG(INFO) << "  [2PC] duplicate COMMIT decision ignored tx=" << req.tx_id();
                     }
@@ -1612,18 +1632,23 @@ private:
                     if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
                         _decided_2pc[req.tx_id()] = -1;
                         _accounts[tx.sender()].balance += tx.amount();
-                        std::string target_conf = FLAGS_peer_conf;
-                        auto cit = _shard_confs.find(tx.receiver_shard());
-                        if (cit != _shard_confs.end()) {
-                            target_conf = cit->second;
+                        if (is_leader() && !_ref.enabled()) {
+                            std::string target_conf = FLAGS_peer_conf;
+                            auto cit = _shard_confs.find(tx.receiver_shard());
+                            if (cit != _shard_confs.end()) {
+                                target_conf = cit->second;
+                            }
+                            finish_launches.push_back(
+                                FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, false});
                         }
-                        finish_launches.push_back(
-                            FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, false});
                         LOG(INFO) << "  [2PC] Coordinator abort-refund tx=" << req.tx_id() << " to " << tx.sender();
                     } else {
                         LOG(INFO) << "  [2PC] duplicate ABORT decision ignored tx=" << req.tx_id();
                     }
                 } else {
+                    if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
+                        _accounts[tx.sender()].balance += tx.amount();
+                    }
                     _pending_2pc_txs.erase(req.tx_id());
                     _decided_2pc.erase(req.tx_id());
                     queue_client_reply_locked(req.tx_id(), false, "Cross-shard tx aborted", &client_replies);
@@ -1696,6 +1721,8 @@ private:
                     _batch_wait_map.erase(tid);
                     _block_build_us_map.erase(tid);
                     _consensus1_start_map.erase(tid);
+                }
+                if (is_leader()) {
                     queue_client_reply_locked(tx.tx_id(), true, "Intra tx processed successfully", &client_replies);
                 }
             } else {
@@ -1766,6 +1793,13 @@ private:
             // a vote that will never come. (The accept path votes later, from
             // process_block, once the prepare is actually committed.)
             ref_send_vote_now(request.tx_id(), false, "parse failed");
+            flush_ref_actions();
+            return;
+        }
+        if (!transaction::auth::verify(tx)) {
+            response->set_vote(false);
+            response->set_message("Transaction ECDSA verification failed");
+            ref_send_vote_now(request.tx_id(), false, "tx signature invalid");
             flush_ref_actions();
             return;
         }
@@ -1863,6 +1897,7 @@ private:
     std::atomic<bool> _recovery_done;
     
     std::mutex _mutex;
+    std::string _last_block_hash;
     std::unordered_map<std::string, AccountState> _accounts;
     std::unordered_map<std::string, Transaction> _pending_2pc_txs;
     // tx_id -> 1 (COMMIT decision) / -1 (ABORT decision). Present only between
@@ -1948,7 +1983,17 @@ public:
                 const SubmitTxRequest* request,
                 SubmitTxResponse* response,
                 google::protobuf::Closure* done) {
-        
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request) ||
+            !transaction::auth::verify(request->tx())) {
+            cntl->SetFailed(EPERM, "SubmitTx ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
+
         int64_t submit_recv_us = butil::gettimeofday_us();
         // LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
         if (!_fsm->is_leader()) {
@@ -1959,9 +2004,9 @@ public:
             return;
         }
 
-        // 保留 client 打入的 start_timestamp_us 来获取包含排队/网络等真实的完整端到端延迟
+        // Preserve client-stamped start_timestamp_us (and keep signed Transaction immutable when auth is enabled).
         Transaction tx = request->tx();
-        if (!tx.has_start_timestamp_us()) {
+        if (!tx.has_start_timestamp_us() && !braft::FLAGS_enable_crypto_auth) {
             tx.set_start_timestamp_us(submit_recv_us);
         }
         _fsm->record_submit_receive(tx, submit_recv_us);
@@ -1979,6 +2024,16 @@ public:
                  const PrepareRequest* request,
                  PrepareResponse* response,
                  google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request) ||
+            !transaction::auth::verify(request->tx())) {
+            cntl->SetFailed(EPERM, "Prepare ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->is_leader()) {
             response->set_vote(false);
@@ -1993,6 +2048,15 @@ public:
                 const CommitRequest* request,
                 CommitResponse* response,
                 google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "Commit ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->is_leader()) {
             response->set_success(false);
@@ -2006,6 +2070,15 @@ public:
                const AbortRequest* request,
                AbortResponse* response,
                google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "Abort ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->is_leader()) {
             response->set_success(false);
@@ -2025,6 +2098,16 @@ public:
                         const RefBegin* request,
                         RefAck* response,
                         google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request) ||
+            !transaction::auth::verify(request->tx())) {
+            cntl->SetFailed(EPERM, "SubmitRefBegin ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->_ref.is_ref_committee()) {
             response->set_accepted(false);
@@ -2047,6 +2130,15 @@ public:
                        const RefVote* request,
                        RefAck* response,
                        google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "SubmitRefVote ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->_ref.is_ref_committee()) {
             response->set_accepted(false);
@@ -2074,6 +2166,15 @@ public:
                             const RefCommitted* request,
                             RefAck* response,
                             google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "SubmitRefCommitted ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->_ref.is_ref_committee()) {
             response->set_accepted(false);
@@ -2098,6 +2199,15 @@ public:
                            const RefDecision* request,
                            RefAck* response,
                            google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "SubmitRefDecision ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         if (!_fsm->is_leader()) {
             response->set_accepted(false);
@@ -2116,10 +2226,12 @@ public:
         if (request->committed()) {
             CommitRequest req;
             req.set_tx_id(request->tx_id());
+            req.set_finalize(true);
             _fsm->add_commit_request(req);
         } else {
             AbortRequest req;
             req.set_tx_id(request->tx_id());
+            req.set_finalize(true);
             _fsm->add_abort_request(req);
         }
         response->set_accepted(true);
@@ -2129,6 +2241,15 @@ public:
                       const AccountQueryRequest* request,
                       AccountQueryResponse* response,
                       google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "QueryAccount ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         auto state = _fsm->get_account_state(request->account());
         // LOG(INFO) << "QueryAccount " << request->account() << " returning balance " << state.balance;
@@ -2140,6 +2261,15 @@ public:
                     const StoreChunkRequest* request,
                     StoreChunkResponse* response,
                     google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "StoreChunk ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         // This legacy BlockchainService path carries no generation tag. An
         // untagged (0,0) store may fill an empty slot but can never overwrite a
@@ -2159,6 +2289,15 @@ public:
                   const GetChunkRequest* request,
                   GetChunkResponse* response,
                   google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "GetChunk ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         int64_t term = 0;
         int64_t ec_seq = 0;

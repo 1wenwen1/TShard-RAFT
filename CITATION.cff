@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use TShard-RAFT in your research, please cite the paper."
-title: "TEEShard: Breaking the Safety–Scalability Tradeoff of BFT Sharding"
+title: "TeeShard: Rethinking Trust in BFT Sharding via Trusted Execution"
 authors:
   - given-names: LiXiang
     name-particle: ""

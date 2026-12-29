@@ -124,12 +124,17 @@ remote_tc_cmd() {
         iface_expr="dev=\$(ip route show default 2>/dev/null | awk '/default/ {print \$5; exit}')"
     fi
 
+    local lo_clear="" lo_apply=""
+    if [ "${NETEM_INCLUDE_LO:-true}" = "true" ]; then
+        lo_clear="; tc qdisc del dev lo root 2>/dev/null || true; tc qdisc show dev lo"
+        lo_apply="; tc qdisc replace dev lo root netem delay ${delay_ms}ms; tc qdisc show dev lo"
+    fi
     case "${action}" in
         clear)
-            echo "${iface_expr}; if [ -n \"\$dev\" ]; then tc qdisc del dev \"\$dev\" root 2>/dev/null || true; tc qdisc show dev \"\$dev\"; fi"
+            echo "${iface_expr}; if [ -n \"\$dev\" ]; then tc qdisc del dev \"\$dev\" root 2>/dev/null || true; tc qdisc show dev \"\$dev\"; fi${lo_clear}"
             ;;
         apply)
-            echo "modprobe sch_netem 2>/dev/null; ${iface_expr}; if [ -z \"\$dev\" ]; then echo '[netem-error] no default interface' >&2; exit 1; fi; tc qdisc replace dev \"\$dev\" root netem delay ${delay_ms}ms; tc qdisc show dev \"\$dev\""
+            echo "modprobe sch_netem 2>/dev/null; ${iface_expr}; if [ -z \"\$dev\" ]; then echo '[netem-error] no default interface' >&2; exit 1; fi; tc qdisc replace dev \"\$dev\" root netem delay ${delay_ms}ms; tc qdisc show dev \"\$dev\"${lo_apply}"
             ;;
         *)
             echo "[error] unknown tc action: ${action}" >&2
@@ -253,8 +258,12 @@ run_one_model() {
     qps_scope_str="total"
     [ "${TARGET_QPS_IS_PER_SHARD:-true}" = "true" ] && qps_scope_str="per_shard"
 
-    local params="model_shards=${s};model_replicas=${r};total_nodes=${total_nodes};qps_scope=${qps_scope_str};listed_qps=${q};cross_ratio=${cr};payload=${pl};ec=${ec_value}"
-    [ -n "${MODEL_PARAMS_PREFIX:-}" ] && params="${MODEL_PARAMS_PREFIX};${params}"
+    local _repeats="${REPEATS:-1}"
+    if [ "${_repeats}" -lt 1 ]; then
+        _repeats=1
+    fi
+    local _base_params="model_shards=${s};model_replicas=${r};total_nodes=${total_nodes};qps_scope=${qps_scope_str};listed_qps=${q};cross_ratio=${cr};payload=${pl};ec=${ec_value}"
+    [ -n "${MODEL_PARAMS_PREFIX:-}" ] && _base_params="${MODEL_PARAMS_PREFIX};${_base_params}"
 
     # 模板 patching
     local tmp host_line
@@ -281,67 +290,89 @@ run_one_model() {
     sed -i "s/^CROSS_RATIO=.*/CROSS_RATIO=${cr}/"       "${tmp}"
     chmod +x "${tmp}"
 
-    local _run_tag="${model_name}_s${s}_r${r}_q${effective_qps}_b${b}_cr${cr}_pl${pl}"
+    local _rep
+    for _rep in $(seq 1 "${_repeats}"); do
+        local params="${_base_params};repeat=${_rep}/${_repeats}"
+        local _run_tag="${model_name}_s${s}_r${r}_q${effective_qps}_b${b}_cr${cr}_pl${pl}"
+        if [ "${_repeats}" -gt 1 ]; then
+            _run_tag="${_run_tag}_rep${_rep}"
+        fi
 
-    echo ">>> model=${model_name} shards=${s} reps=${r} batch=${b} target_qps=${effective_qps} cross_ratio=${cr} payload=${pl}"
+        echo ">>> model=${model_name} shards=${s} reps=${r} batch=${b} target_qps=${effective_qps} cross_ratio=${cr} payload=${pl} repeat=${_rep}/${_repeats}"
 
-    (
-        echo "[auto] cluster runner=${RUNNER}"
-        MODEL_NAME="${model_name}" \
-        ROOT_DIR="${ROOT_DIR}" \
-        SERVER_BIN="${SERVER_BIN}" SERVER_EXTRA_ARGS="${effective_extra_args}" \
-        CLIENT_EXTRA_ARGS="${CLIENT_EXTRA_ARGS:-}" \
-        ENABLE_EC="${ec_value}" EC_K="${EC_K:-2}" EC_M="${EC_M:-1}" \
-        BLOCK_INT="${BLOCK_INT:-10}" MAX_ITEMS="${b}" CROSS_RATIO="${cr}" \
-        TARGET_QPS="${effective_qps}" MAX_INFLIGHT="${MAX_INFLIGHT:-200000000}" \
-        FORCE_DISTRIBUTED_LEADER="${FORCE_DISTRIBUTED_LEADER:-true}" \
-        WARMUP_S="${WARMUP_S:-5}" DURATION_SEC="${DURATION_SEC:-10}" \
-        CLIENT_THREAD_NUM="${CLIENT_THREAD_NUM:-150}" TIMEOUT_MS="${TIMEOUT_MS:-20000}" \
-        WAN_DELAY_MS="${WAN_DELAY_MS:-0}" \
-        WAN_USE_TC="${WAN_USE_TC:-false}" \
-        NETEM_IFACE="${NETEM_IFACE:-}" \
-        SSH_CONNECT_TIMEOUT="${SSH_CONNECT_TIMEOUT:-8}" \
-        SSH_CONNECTION_ATTEMPTS="${SSH_CONNECTION_ATTEMPTS:-1}" \
-        SSH_SERVER_ALIVE_INTERVAL="${SSH_SERVER_ALIVE_INTERVAL:-5}" \
-        SSH_SERVER_ALIVE_COUNT_MAX="${SSH_SERVER_ALIVE_COUNT_MAX:-1}" \
-        SERVER_READY_TIMEOUT_SEC="${SERVER_READY_TIMEOUT_SEC:-60}" \
-        SERVER_READY_CHECK_INTERVAL_SEC="${SERVER_READY_CHECK_INTERVAL_SEC:-1}" \
-        SERVER_READY_CONNECT_TIMEOUT_SEC="${SERVER_READY_CONNECT_TIMEOUT_SEC:-0.3}" \
-        ELECTION_TIMEOUT_MS="${ELECTION_TIMEOUT_MS:-5000}" \
-        ELECTION_SEED_MS="${ELECTION_SEED_MS:-10000}" \
-        ELECTION_WAIT_SEC="${ELECTION_WAIT_SEC:-10}" \
-        FAULT_INJECT_LEADER_CRASH="${FAULT_INJECT_LEADER_CRASH:-false}" \
-        FAULT_INJECT_SHARDS="${FAULT_INJECT_SHARDS:-${FAULT_INJECT_SHARD:-1}}" \
-        FAULT_INJECT_TRIGGER_SEC="${FAULT_INJECT_TRIGGER_SEC:-10}" \
-        FAULT_INJECT_SILENCE_SEC="${FAULT_INJECT_SILENCE_SEC:-15}" \
-        FAULT_INJECT_SHARD_RECOVERY="${FAULT_INJECT_SHARD_RECOVERY:-false}" \
-        FAULT_INJECT_WIPE_DATA="${FAULT_INJECT_WIPE_DATA:-true}" \
-        BTHREAD_LEADER="${BTHREAD_LEADER:-}" \
-        BTHREAD_FOLLOWER="${BTHREAD_FOLLOWER:-}" \
-        bash "${tmp}"
-    ) 2>&1 | tee "${DEBUG_DIR}/${_run_tag}.log"
-    local _cluster_status=${PIPESTATUS[0]}
-    if [ "${_cluster_status}" -ne 0 ]; then
-        echo "[error] cluster run failed run_tag=${_run_tag} status=${_cluster_status}"
-        exit "${_cluster_status}"
-    fi
-    echo "[cluster] done run_tag=${_run_tag}"
+        (
+            echo "[auto] cluster runner=${RUNNER}"
+            MODEL_NAME="${model_name}" \
+            ROOT_DIR="${ROOT_DIR}" \
+            SERVER_BIN="${SERVER_BIN}" SERVER_EXTRA_ARGS="${effective_extra_args}" \
+            CLIENT_EXTRA_ARGS="${CLIENT_EXTRA_ARGS:-}" \
+            REF_NODE_COUNT="${REF_NODE_COUNT:-0}" \
+            REF_GROUP="${REF_GROUP:-RefC}" \
+            REF_DEBUG="${REF_DEBUG:-false}" \
+            ENABLE_EC="${ec_value}" EC_K="${EC_K:-2}" EC_M="${EC_M:-1}" \
+            BLOCK_INT="${BLOCK_INT:-10}" MAX_ITEMS="${b}" CROSS_RATIO="${cr}" \
+            TARGET_QPS="${effective_qps}" MAX_INFLIGHT="${MAX_INFLIGHT:-200000000}" \
+            FORCE_DISTRIBUTED_LEADER="${FORCE_DISTRIBUTED_LEADER:-true}" \
+            WARMUP_S="${WARMUP_S:-5}" DURATION_SEC="${DURATION_SEC:-10}" \
+            CLIENT_THREAD_NUM="${CLIENT_THREAD_NUM:-150}" TIMEOUT_MS="${TIMEOUT_MS:-20000}" \
+            WAN_DELAY_MS="${WAN_DELAY_MS:-0}" \
+            WAN_USE_TC="${WAN_USE_TC:-false}" \
+            NETEM_IFACE="${NETEM_IFACE:-}" \
+            NETEM_INCLUDE_LO="${NETEM_INCLUDE_LO:-true}" \
+            SSH_CONNECT_TIMEOUT="${SSH_CONNECT_TIMEOUT:-8}" \
+            SSH_CONNECTION_ATTEMPTS="${SSH_CONNECTION_ATTEMPTS:-1}" \
+            SSH_SERVER_ALIVE_INTERVAL="${SSH_SERVER_ALIVE_INTERVAL:-5}" \
+            SSH_SERVER_ALIVE_COUNT_MAX="${SSH_SERVER_ALIVE_COUNT_MAX:-1}" \
+            SERVER_READY_TIMEOUT_SEC="${SERVER_READY_TIMEOUT_SEC:-60}" \
+            SERVER_READY_CHECK_INTERVAL_SEC="${SERVER_READY_CHECK_INTERVAL_SEC:-1}" \
+            SERVER_READY_CONNECT_TIMEOUT_SEC="${SERVER_READY_CONNECT_TIMEOUT_SEC:-0.3}" \
+            ELECTION_TIMEOUT_MS="${ELECTION_TIMEOUT_MS:-5000}" \
+            ELECTION_SEED_MS="${ELECTION_SEED_MS:-10000}" \
+            ELECTION_WAIT_SEC="${ELECTION_WAIT_SEC:-10}" \
+            FAULT_INJECT_LEADER_CRASH="${FAULT_INJECT_LEADER_CRASH:-false}" \
+            FAULT_INJECT_SHARDS="${FAULT_INJECT_SHARDS:-${FAULT_INJECT_SHARD:-1}}" \
+            FAULT_INJECT_NODES_PER_SHARD="${FAULT_INJECT_NODES_PER_SHARD:-0}" \
+            FAULT_INJECT_TRIGGER_SEC="${FAULT_INJECT_TRIGGER_SEC:-10}" \
+            FAULT_INJECT_SILENCE_SEC="${FAULT_INJECT_SILENCE_SEC:-15}" \
+            FAULT_INJECT_SHARD_RECOVERY="${FAULT_INJECT_SHARD_RECOVERY:-false}" \
+            FAULT_INJECT_WIPE_DATA="${FAULT_INJECT_WIPE_DATA:-true}" \
+            BTHREAD_LEADER="${BTHREAD_LEADER:-}" \
+            BTHREAD_FOLLOWER="${BTHREAD_FOLLOWER:-}" \
+            bash "${tmp}"
+        ) 2>&1 | tee "${DEBUG_DIR}/${_run_tag}.log"
+        local _cluster_status=${PIPESTATUS[0]}
+        if [ "${_cluster_status}" -ne 0 ]; then
+            echo "[error] cluster run failed run_tag=${_run_tag} status=${_cluster_status}"
+            rm -f "${tmp}"
+            exit "${_cluster_status}"
+        fi
+        echo "[cluster] done run_tag=${_run_tag}"
 
-    python3 "${APPEND_CSV}" \
-        --shards "${s}" --reps "${r}" --duration "${DURATION_SEC:-10}" --warmup "${WARMUP_S:-5}" \
-        --client-log "${LOCAL_WORK_DIR}/runtime/client_test.log" \
-        --batch "${b}" --payload "${pl}" --qps "${effective_qps}" \
-        --ec "${ec_value}" --model "${model_name}" --params "${params}" --csv "${RESULTS_CSV}" \
-        ${FAULT_INJECT_LEADER_CRASH:+--per-second} \
-        ${FAULT_INJECT_LEADER_CRASH:+--per-second-csv "${RESULTS_CSV%.csv}_per_second.csv"} \
-        ${FAULT_INJECT_LEADER_CRASH:+--fault-events ${LOCAL_WORK_DIR}/runtime/fault_events.txt} \
-        ${FAULT_INJECT_LEADER_CRASH:+--fault-type leader_crash} \
-        ${FAULT_INJECT_SHARD_RECOVERY:+--per-second} \
-        ${FAULT_INJECT_SHARD_RECOVERY:+--per-second-csv "${RESULTS_CSV%.csv}_per_second.csv"} \
-        ${FAULT_INJECT_SHARD_RECOVERY:+--fault-events ${LOCAL_WORK_DIR}/runtime/fault_events.txt} \
-        ${FAULT_INJECT_SHARD_RECOVERY:+--fault-type shard_recovery}
+        local -a _append_args=(
+            --shards "${s}" --reps "${r}" --duration "${DURATION_SEC:-10}" --warmup "${WARMUP_S:-5}"
+            --client-log "${LOCAL_WORK_DIR}/runtime/client_test.log"
+            --batch "${b}" --payload "${pl}" --qps "${effective_qps}"
+            --ec "${ec_value}" --model "${model_name}" --params "${params}" --csv "${RESULTS_CSV}"
+        )
+        if [ "${FAULT_INJECT_LEADER_CRASH:-false}" = "true" ]; then
+            _append_args+=(
+                --per-second
+                --per-second-csv "${RESULTS_CSV%.csv}_per_second.csv"
+                --fault-events "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+                --fault-type leader_crash
+            )
+        elif [ "${FAULT_INJECT_SHARD_RECOVERY:-false}" = "true" ]; then
+            _append_args+=(
+                --per-second
+                --per-second-csv "${RESULTS_CSV%.csv}_per_second.csv"
+                --fault-events "${LOCAL_WORK_DIR}/runtime/fault_events.txt"
+                --fault-type shard_recovery
+            )
+        fi
+        python3 "${APPEND_CSV}" "${_append_args[@]}"
+    done
 
     rm -f "${tmp}"
-    echo "[done] ${model_name} s=${s} r=${r} b=${b} q=${effective_qps} cr=${cr} pl=${pl}"
+    echo "[done] ${model_name} s=${s} r=${r} b=${b} q=${effective_qps} cr=${cr} pl=${pl} repeats=${_repeats}"
 }
 

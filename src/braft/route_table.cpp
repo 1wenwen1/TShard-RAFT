@@ -24,6 +24,7 @@
 #include <brpc/controller.h>
 #include <brpc/channel.h>
 #include "braft/cli.pb.h"
+#include "braft/crypto_auth.h"
 
 namespace braft {
 namespace rtb {
@@ -200,9 +201,14 @@ butil::Status refresh_leader(const GroupId& group, int timeout_ms) {
         cntl.set_timeout_ms((int)(remain_ms < timeout_ms ? remain_ms : timeout_ms));
         GetLeaderRequest request;
         request.set_group_id(group);
+        LOG_IF(ERROR, !rpc_auth::sign(&request))
+            << "Fail to ECDSA-sign GetLeaderRequest";
         GetLeaderResponse respones;
         CliService_Stub stub(&channel);
         stub.get_leader(&cntl, &request, &respones, NULL);
+        if (!cntl.Failed() && !rpc_auth::verify(respones)) {
+            cntl.SetFailed(EPERM, "GetLeaderResponse ECDSA signature verification failed");
+        }
         if (!cntl.Failed()) {
             update_leader(group, respones.leader_id());
             return butil::Status::OK();

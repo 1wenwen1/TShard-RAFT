@@ -18,7 +18,9 @@
 
 #include <brpc/channel.h>          // brpc::Channel
 #include <brpc/controller.h>       // brpc::Controller
+#include <brpc/errno.pb.h>         // brpc::EINTERNAL
 #include "braft/cli.pb.h"                // CliService_Stub
+#include "braft/crypto_auth.h"
 #include "braft/util.h"
 
 namespace braft {
@@ -45,7 +47,13 @@ static butil::Status get_leader(const GroupId& group_id, const Configuration& co
         brpc::Controller cntl;
         request.set_group_id(group_id);
         request.set_peer_id(iter->to_string());
+        if (!rpc_auth::sign(&request)) {
+            return butil::Status(brpc::EINTERNAL, "Fail to ECDSA-sign GetLeaderRequest");
+        }
         stub.get_leader(&cntl, &request, &response, NULL);
+        if (!cntl.Failed() && !rpc_auth::verify(response)) {
+            cntl.SetFailed(EPERM, "GetLeaderResponse ECDSA signature verification failed");
+        }
         if (cntl.Failed()) {
             if (st.ok()) {
                 st.set_error(cntl.ErrorCode(), "[%s] %s",
@@ -87,7 +95,13 @@ butil::Status add_peer(const GroupId& group_id, const Configuration& conf,
     cntl.set_max_retry(options.max_retry);
 
     CliService_Stub stub(&channel);
+    if (!rpc_auth::sign(&request)) {
+        return butil::Status(brpc::EINTERNAL, "Fail to ECDSA-sign AddPeerRequest");
+    }
     stub.add_peer(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && !rpc_auth::verify(response)) {
+        cntl.SetFailed(EPERM, "AddPeerResponse ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
     }
@@ -125,7 +139,13 @@ butil::Status remove_peer(const GroupId& group_id, const Configuration& conf,
     cntl.set_max_retry(options.max_retry);
 
     CliService_Stub stub(&channel);
+    if (!rpc_auth::sign(&request)) {
+        return butil::Status(brpc::EINTERNAL, "Fail to ECDSA-sign RemovePeerRequest");
+    }
     stub.remove_peer(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && !rpc_auth::verify(response)) {
+        cntl.SetFailed(EPERM, "RemovePeerResponse ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
     }
@@ -166,7 +186,13 @@ butil::Status reset_peer(const GroupId& group_id, const PeerId& peer_id,
     }
     ResetPeerResponse response;
     CliService_Stub stub(&channel);
+    if (!rpc_auth::sign(&request)) {
+        return butil::Status(brpc::EINTERNAL, "Fail to ECDSA-sign ResetPeerRequest");
+    }
     stub.reset_peer(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && !rpc_auth::verify(response)) {
+        cntl.SetFailed(EPERM, "ResetPeerResponse ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
     }
@@ -188,7 +214,13 @@ butil::Status snapshot(const GroupId& group_id, const PeerId& peer_id,
     request.set_peer_id(peer_id.to_string());
     SnapshotResponse response;
     CliService_Stub stub(&channel);
+    if (!rpc_auth::sign(&request)) {
+        return butil::Status(brpc::EINTERNAL, "Fail to ECDSA-sign SnapshotRequest");
+    }
     stub.snapshot(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && !rpc_auth::verify(response)) {
+        cntl.SetFailed(EPERM, "SnapshotResponse ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
     }
@@ -222,7 +254,13 @@ butil::Status change_peers(const GroupId& group_id, const Configuration& conf,
     cntl.set_max_retry(options.max_retry);
 
     CliService_Stub stub(&channel);
+    if (!rpc_auth::sign(&request)) {
+        return butil::Status(brpc::EINTERNAL, "Fail to ECDSA-sign ChangePeersRequest");
+    }
     stub.change_peers(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && !rpc_auth::verify(response)) {
+        cntl.SetFailed(EPERM, "ChangePeersResponse ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
     }
@@ -265,7 +303,13 @@ butil::Status transfer_leader(const GroupId& group_id, const Configuration& conf
     cntl.set_timeout_ms(options.timeout_ms);
     cntl.set_max_retry(options.max_retry);
     CliService_Stub stub(&channel);
+    if (!rpc_auth::sign(&request)) {
+        return butil::Status(brpc::EINTERNAL, "Fail to ECDSA-sign TransferLeaderRequest");
+    }
     stub.transfer_leader(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && !rpc_auth::verify(response)) {
+        cntl.SetFailed(EPERM, "TransferLeaderResponse ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         return butil::Status(cntl.ErrorCode(), cntl.ErrorText());
     }

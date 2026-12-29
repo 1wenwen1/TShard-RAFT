@@ -177,7 +177,7 @@ done
 # would break the ABI. ldd is used instead of a hardcoded list so the bundle
 # follows the actual toolchain (OpenSSL 1.1 on Alibaba Cloud Linux 3, 3.x on
 # Ubuntu).
-for bin in transaction_server transaction_client; do
+for bin in transaction_server transaction_client transaction_server_ahlref; do
     ldd "${OUT}/libs/${bin}" 2>/dev/null \
         | awk '$2 == "=>" {print $3}' \
         | while read -r lib; do

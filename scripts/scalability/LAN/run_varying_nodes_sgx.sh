@@ -30,6 +30,7 @@ APPEND_CSV="${ROOT_DIR}/append_csv.py"
 NODE_COUNTS=(100 200 500 1000)
 
 # default (TShard) — 每个节点总数对应 [shard_size, shard_num]
+# 注: shard_size = ceil(target / shard_num)，故目标 200/500 实际为 7×29=203、15×34=510
 DEFAULT_SHARD_SIZES=(20 29 34 40)
 DEFAULT_SHARD_NUMS=(5 7 15 25)
 
@@ -45,9 +46,16 @@ DURATION_SEC="${DURATION_SEC:-10}"
 WARMUP_S="${WARMUP_S:-5}"
 TARGET_QPS_IS_PER_SHARD=true
 
-# 模型定义 (default + ahl)
-MODELS=("default" "ahl")
-MODEL_BINS=("transaction_server" "transaction_server")
+# 模型定义 (default + ahl_ref / ahl)
+if [ "${USE_AHL_REF:-true}" = "true" ]; then
+    AHL_MODEL_NAME="ahl_ref"
+    AHL_BIN="${AHL_REF_SERVER_BIN:-transaction_server_ahlref}"
+else
+    AHL_MODEL_NAME="ahl"
+    AHL_BIN="transaction_server"
+fi
+MODELS=("default" "${AHL_MODEL_NAME}")
+MODEL_BINS=("transaction_server" "${AHL_BIN}")
 MODEL_EXTRA_ARGS=("" "")
 MODEL_CLIENT_ARGS=("" "")
 MODEL_FORCE_LEADER=("true" "true")
@@ -112,7 +120,8 @@ for idx in "${!MODELS[@]}"; do
         default) SHARD_SIZES_REF=("${DEFAULT_SHARD_SIZES[@]}")
                  SHARD_NUMS_REF=("${DEFAULT_SHARD_NUMS[@]}")
                  SAT_QPS="${SAT_QPS_TEESHARD}" ;;
-        ahl)     SHARD_SIZES_REF=("${AHL_SHARD_SIZES[@]}")
+        ahl|ahl_ref)
+                 SHARD_SIZES_REF=("${AHL_SHARD_SIZES[@]}")
                  SHARD_NUMS_REF=("${AHL_SHARD_NUMS[@]}")
                  SAT_QPS="${SAT_QPS_AHL}" ;;
     esac
@@ -120,17 +129,26 @@ for idx in "${!MODELS[@]}"; do
     for i in "${!NODE_COUNTS[@]}"; do
         shard_size="${SHARD_SIZES_REF[$i]}"
         shard_num="${SHARD_NUMS_REF[$i]}"
-        total_nodes="${NODE_COUNTS[$i]}"
+        target_nodes="${NODE_COUNTS[$i]}"
+        total_nodes=$((shard_num * shard_size))
 
         echo ""
-        echo "===== model=${model} nodes=${total_nodes} (${shard_num} shards × ${shard_size} replicas) ====="
+        echo "===== model=${model} target_nodes=${target_nodes} actual_nodes=${total_nodes} (${shard_num} shards × ${shard_size} replicas) ====="
 
         MODEL_NAME="${model}"
         SERVER_BIN="${MODEL_BINS[$idx]}"
         SERVER_EXTRA_ARGS="${MODEL_EXTRA_ARGS[$idx]}"
         CLIENT_EXTRA_ARGS="${MODEL_CLIENT_ARGS[$idx]}"
         FORCE_DISTRIBUTED_LEADER="${MODEL_FORCE_LEADER[$idx]}"
-        MODEL_PARAMS_PREFIX=""
+        if [ "${model}" = "ahl_ref" ]; then
+            REF_NODE_COUNT="${AHL_REF_NODE_COUNT:-20}"
+            REF_GROUP="${AHL_REF_GROUP:-RefC}"
+            REF_DEBUG="${AHL_REF_DEBUG:-false}"
+            MODEL_PARAMS_PREFIX="ref_committee=true;ref_group=${REF_GROUP};ref_nodes=${REF_NODE_COUNT}"
+        else
+            REF_NODE_COUNT=0
+            MODEL_PARAMS_PREFIX=""
+        fi
 
         run_one_model "${model}" "${shard_num}" "${shard_size}" "${SAT_QPS}" \
             "${FIXED_BATCH}" "${FIXED_PAYLOAD}" "${CROSS_RATIO}"

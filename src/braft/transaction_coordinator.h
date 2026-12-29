@@ -40,7 +40,8 @@ public:
     // FINALIZE record (which replies the client and clears the pending state).
     // Safe to call repeatedly: delivery is idempotent on the participant.
     void finish(const std::string& tx_id, const std::string& target_shard,
-                const std::string& peer_conf, bool committed);
+                const std::string& peer_conf, bool committed,
+                const std::string& proof_data = "");
 
     // Internal use
     void run_coordinator(std::string tx_id, std::string tx_data, std::string target_shard, std::string peer_conf);

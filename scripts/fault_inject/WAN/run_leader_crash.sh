@@ -109,10 +109,7 @@ fi
 [ -z "${HOSTS_CSV}" ] && { echo "[error] HOSTS_CSV is empty — export HOSTS_CSV=a,b,c,..."; exit 1; }
 
 mkdir -p "${DEBUG_DIR}"
-
-if [ "${RESET_RESULTS}" = "true" ] || [ ! -f "${RESULTS_CSV}" ]; then
-    echo "Model,Shards,Replicas,TotalNodes,Duration,Warmup,Batch,Payload,TargetQPS,CrossRatio,EC,Block_TPS,Transaction_TPS,TPS_1s,Latency_avg_us,Latency_p50_us,Latency_p90_us,Latency_p99_us,Latency_p999_us,Latency_max_us,Count,Params" > "${RESULTS_CSV}"
-fi
+init_csv "${RESULTS_CSV}" "${RESET_RESULTS}"
 
 echo "============================================"
 echo " TEEShard Leader Crash (fault-inject)"

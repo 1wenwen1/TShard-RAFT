@@ -91,6 +91,7 @@ collect_ldd() {
 
 collect_ldd "${SCRIPT_DIR}/transaction_server"
 collect_ldd "${SCRIPT_DIR}/transaction_client"
+collect_ldd "${SCRIPT_DIR}/transaction_server_ahlref"
 
 # liberasurecode loads its backend plugins with dlopen(), so ldd cannot see
 # them; ship the backend directory explicitly when it exists.

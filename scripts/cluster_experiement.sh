@@ -70,9 +70,14 @@ _tc_cmd() {
     else
         iface_expr="dev=\$(ip route show default 2>/dev/null | awk '/default/ {print \$5; exit}')"
     fi
+    local lo_clear="" lo_apply=""
+    if [ "${NETEM_INCLUDE_LO:-true}" = "true" ]; then
+        lo_clear="; tc qdisc del dev lo root 2>/dev/null || true"
+        lo_apply="; tc qdisc replace dev lo root netem delay ${delay_ms}ms"
+    fi
     case "${action}" in
-        clear) echo "${iface_expr}; if [ -n \"\$dev\" ]; then tc qdisc del dev \"\$dev\" root 2>/dev/null || true; fi" ;;
-        apply) echo "modprobe sch_netem 2>/dev/null; ${iface_expr}; if [ -z \"\$dev\" ]; then echo '[netem-error] no default interface' >&2; exit 1; fi; tc qdisc replace dev \"\$dev\" root netem delay ${delay_ms}ms" ;;
+        clear) echo "${iface_expr}; if [ -n \"\$dev\" ]; then tc qdisc del dev \"\$dev\" root 2>/dev/null || true; fi${lo_clear}" ;;
+        apply) echo "modprobe sch_netem 2>/dev/null; ${iface_expr}; if [ -z \"\$dev\" ]; then echo '[netem-error] no default interface' >&2; exit 1; fi; tc qdisc replace dev \"\$dev\" root netem delay ${delay_ms}ms${lo_apply}" ;;
     esac
 }
 
@@ -103,18 +108,6 @@ _restore_tc_after_logs() {
 }
 
 peer_port() { echo $((BASE_PORT + ($1 - 1) * PORT_STRIDE + $2)); }
-
-# [2026-06-11] HARD-PIN HOSTS to the real 50-machine cluster. The HOSTS array
-# injected by _lib.sh's mk_hosts_literal can collapse to a stale 5-host list
-# (deployment/priv_ip.txt) which crams 200 procs/box. Force the canonical
-# 50-host file (deployment_tdx/priv_ip.txt) so every model maps onto 50 boxes
-# (20 procs/box at 1000 nodes), matching the topology TEEShard runs successfully.
-_PIN_IP_FILE="${ROOT_DIR}/deployment_tdx/priv_ip.txt"
-[ -s "${ROOT_DIR}/../deployment_tdx/priv_ip.txt" ] && _PIN_IP_FILE="${ROOT_DIR}/../deployment_tdx/priv_ip.txt"
-if [ -s "${_PIN_IP_FILE}" ]; then
-    mapfile -t HOSTS < <(sed 's/#.*//;s/[[:space:]]//g;/^$/d' "${_PIN_IP_FILE}")
-    echo "[config] HOSTS hard-pinned to ${#HOSTS[@]} machines from ${_PIN_IP_FILE}"
-fi
 
 peer_host() {
     local shard_index=$1 node_index=$2
@@ -328,7 +321,7 @@ for host in "${HOSTS[@]}"; do
     (
         ssh -i "${KEY_FILE}" "${SSH_OPTS[@]}" "${REMOTE_USER}@${host}" "mkdir -p '${WORK_DIR}/runtime/conf'" 2>/dev/null
         scp -i "${KEY_FILE}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
-            "${_confs_dir}/all_conf.txt" "${_confs_dir}/Shard"*.conf \
+            "${_conf_files[@]}" \
             "${REMOTE_USER}@${host}:${WORK_DIR}/runtime/conf/" 2>/dev/null
         echo "OK" > "${_pushdir}/${host}"
     ) &
@@ -633,6 +626,7 @@ if [ "${FAULT_INJECT_SHARD_RECOVERY:-false}" = "true" ]; then
     echo "[fault-inject] Warmup done. Main loop aligned with MEASURE t=0."
 
     _sr_raw="${FAULT_INJECT_SHARDS:-1}"
+    _sr_nodes_per_shard="${FAULT_INJECT_NODES_PER_SHARD:-0}"
     _sr_trigger="${FAULT_INJECT_TRIGGER_SEC:-10}"
     _sr_silence="${FAULT_INJECT_SILENCE_SEC:-25}"
     _sr_wipe_data="${FAULT_INJECT_WIPE_DATA:-true}"
@@ -653,10 +647,14 @@ if [ "${FAULT_INJECT_SHARD_RECOVERY:-false}" = "true" ]; then
     _sr_all_shards=()
     _sr_all_nodes=()
 
+    _sr_kill_count="${NODE_PER_SHARD}"
+    if [ "${_sr_nodes_per_shard}" -gt 0 ] && [ "${_sr_nodes_per_shard}" -lt "${NODE_PER_SHARD}" ]; then
+        _sr_kill_count="${_sr_nodes_per_shard}"
+    fi
     for _s in "${_sr_shards[@]}"; do
         _s=$(printf '%s' "${_s}" | xargs)
         [ -z "${_s}" ] && continue
-        for ((_n=0; _n<NODE_PER_SHARD; _n++)); do
+        for ((_n=0; _n<_sr_kill_count; _n++)); do
             _sr_all_hosts+=("$(peer_host "$_s" "$_n")")
             _sr_all_ports+=("$(peer_port "$_s" "$_n")")
             _sr_all_shards+=("Shard${_s}")
@@ -810,6 +808,10 @@ for ((i=1; i<=DURATION_SEC; i++)); do
                     if [ "${_sr_wipe_data}" = "true" ]; then
                         _sr_wipe_cmd="rm -rf '${WORK_DIR}/runtime/${_sh}_node${_nn}/data'; "
                     fi
+                    _sr_kill_cmd="pkill -9 -f \"transaction_server.*-group=${_sh} \" 2>/dev/null"
+                    if [ "${_sr_nodes_per_shard}" -gt 0 ] && [ "${_sr_nodes_per_shard}" -lt "${NODE_PER_SHARD}" ]; then
+                        _sr_kill_cmd="pkill -9 -f \"transaction_server.*-port=${_p} \" 2>/dev/null"
+                    fi
                     timeout --foreground 15 ssh -n \
                         -i "${KEY_FILE}" \
                         -o StrictHostKeyChecking=no \
@@ -820,7 +822,7 @@ for ((i=1; i<=DURATION_SEC; i++)); do
                         "${REMOTE_USER}@${_h}" \
                         "iptables -A INPUT -p tcp --dport ${_p} -j DROP 2>/dev/null; \
                          iptables -A OUTPUT -p tcp --sport ${_p} -j DROP 2>/dev/null; \
-                         pkill -9 -f \"transaction_server.*-group=${_sh} \" 2>/dev/null; \
+                         ${_sr_kill_cmd}; \
                          ${_sr_wipe_cmd} \
                          echo ok" 2>/dev/null
                     _rc=$?

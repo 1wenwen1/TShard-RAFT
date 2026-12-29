@@ -7,38 +7,45 @@ message AddPeerRequest {
     required string group_id = 1;
     required string leader_id = 2;
     required string peer_id = 3;
+    optional bytes signature = 4;
 }
 
 message AddPeerResponse {
     repeated string old_peers = 1;
     repeated string new_peers = 2;
+    optional bytes signature = 3;
 }
 
 message RemovePeerRequest {
     required string group_id = 1;
     required string leader_id = 2;
     required string peer_id = 3;
+    optional bytes signature = 4;
 }
 
 message RemovePeerResponse {
     repeated string old_peers = 1;
     repeated string new_peers = 2;
+    optional bytes signature = 3;
 }
 
 message ChangePeersRequest {
     required string group_id = 1;
     required string leader_id = 2;
     repeated string new_peers = 3;
+    optional bytes signature = 4;
 }
 
 message ChangePeersResponse {
     repeated string old_peers = 1;
     repeated string new_peers = 2;
+    optional bytes signature = 3;
 }
 
 message SnapshotRequest {
     required string group_id = 1;
     optional string peer_id = 2;
+    optional bytes signature = 3;
 };
 
 message ResetPeerRequest {
@@ -46,29 +53,37 @@ message ResetPeerRequest {
     required string peer_id = 2;
     repeated string old_peers = 3;
     repeated string new_peers = 4;
+    optional bytes signature = 5;
 }
 
 message TransferLeaderRequest {
     required string group_id = 1;
     required string leader_id = 2;
     optional string peer_id = 3;
+    optional bytes signature = 4;
 }
 
-message TransferLeaderResponse {}
+message TransferLeaderResponse {
+    optional bytes signature = 1;
+}
 
 message ResetPeerResponse {
+    optional bytes signature = 1;
 }
 
 message SnapshotResponse {
+    optional bytes signature = 1;
 }
 
 message GetLeaderRequest {
     required string group_id = 1;
     optional string peer_id = 2;
+    optional bytes signature = 3;
 }
 
 message GetLeaderResponse {
     required string leader_id = 1;
+    optional bytes signature = 2;
 }
 
 // service

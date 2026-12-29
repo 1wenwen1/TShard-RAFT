@@ -22,6 +22,7 @@
 #include <brpc/controller.h>                     // brpc::Controller
 #include <brpc/reloadable_flags.h>               // BRPC_VALIDATE_GFLAG
 #include "braft/replicator.h"
+#include "braft/crypto_auth.h"
 #include "braft/node.h"                          // NodeImpl
 #include "braft/ballot_box.h"                    // BallotBox 
 #include "braft/log_entry.h"                     // LogEntry
@@ -297,6 +298,9 @@ void Replicator::_on_heartbeat_returned(
        << r->_options.peer_id << " prev_log_index " << request->prev_log_index()
        << " prev_log_term " << request->prev_log_term();
                
+    if (!cntl->Failed() && !rpc_auth::verify(*response)) {
+        cntl->SetFailed(EPERM, "Heartbeat AppendEntriesResponse ECDSA signature verification failed");
+    }
     if (cntl->Failed()) {
         ss << " fail, sleep.";
         BRAFT_VLOG << ss.str();
@@ -410,6 +414,9 @@ void Replicator::_on_rpc_returned(ReplicatorId id, brpc::Controller* cntl,
         return;
     }
 
+    if (!cntl->Failed() && !rpc_auth::verify(*response)) {
+        cntl->SetFailed(EPERM, "AppendEntriesResponse ECDSA signature verification failed");
+    }
     if (cntl->Failed()) {
         ss << " fail, sleep.";
         BRAFT_VLOG << ss.str();
@@ -613,6 +620,8 @@ void Replicator::_send_empty_entries(bool is_heartbeat) {
         << " prev_log_index " << request->prev_log_index()
         << " last_committed_index " << request->committed_index();
 
+    LOG_IF(ERROR, !rpc_auth::sign(request.get(), cntl->request_attachment()))
+        << "Fail to ECDSA-sign empty AppendEntriesRequest";
     google::protobuf::Closure* done = brpc::NewCallback(
                 is_heartbeat ? _on_heartbeat_returned : _on_rpc_returned, 
                 _id.value, cntl.get(), request.get(), response.get(),
@@ -733,6 +742,8 @@ void Replicator::_send_entries() {
     _st.st = APPENDING_ENTRIES;
     _st.first_log_index = _min_flying_index();
     _st.last_log_index = _next_index - 1;
+    LOG_IF(ERROR, !rpc_auth::sign(request.get(), cntl->request_attachment()))
+        << "Fail to ECDSA-sign AppendEntriesRequest";
     google::protobuf::Closure* done = brpc::NewCallback(
                 _on_rpc_returned, _id.value, cntl.get(), 
                 request.get(), response.get(), butil::monotonic_time_ms());
@@ -885,6 +896,8 @@ void Replicator::_install_snapshot() {
     _install_snapshot_counter++;
     _st.last_log_included = meta.last_included_index();
     _st.last_term_included = meta.last_included_term();
+    LOG_IF(ERROR, !rpc_auth::sign(request))
+        << "Fail to ECDSA-sign InstallSnapshotRequest";
     google::protobuf::Closure* done = brpc::NewCallback<
                 ReplicatorId, brpc::Controller*,
                 InstallSnapshotRequest*, InstallSnapshotResponse*>(
@@ -921,6 +934,9 @@ void Replicator::_on_install_snapshot_returned(
        << " last_included_index " << request->meta().last_included_index()
        << " last_included_term " << request->meta().last_included_term();
     do {
+        if (!cntl->Failed() && !rpc_auth::verify(*response)) {
+            cntl->SetFailed(EPERM, "InstallSnapshotResponse ECDSA signature verification failed");
+        }
         if (cntl->Failed()) {
             ss << " error: " << cntl->ErrorText();
             LOG(INFO) << ss.str();
@@ -1142,6 +1158,8 @@ void Replicator::_send_timeout_now(bool unlock_id, bool old_leader_stepped_down,
     if (timeout_ms > 0) {
         cntl->set_timeout_ms(timeout_ms);
     }
+    LOG_IF(ERROR, !rpc_auth::sign(request))
+        << "Fail to ECDSA-sign TimeoutNowRequest";
     RaftService_Stub stub(&_sending_channel);
     ::google::protobuf::Closure* done = brpc::NewCallback(
             _on_timeout_now_returned, _id.value, cntl, request, response,
@@ -1171,6 +1189,9 @@ void Replicator::_on_timeout_now_returned(
        << " received TimeoutNowResponse from "
        << r->_options.peer_id;
 
+    if (!cntl->Failed() && !rpc_auth::verify(*response)) {
+        cntl->SetFailed(EPERM, "TimeoutNowResponse ECDSA signature verification failed");
+    }
     if (cntl->Failed()) {
         ss << " fail : " << cntl->ErrorText();
         BRAFT_VLOG << ss.str();

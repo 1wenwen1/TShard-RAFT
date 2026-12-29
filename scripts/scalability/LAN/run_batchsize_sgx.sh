@@ -20,11 +20,18 @@ RUNNER="${ROOT_DIR}/cluster_experiement.sh"
 APPEND_CSV="${ROOT_DIR}/append_csv.py"
 
 # ==================== 实验参数 ====================
-MODELS=("default" "ahl")
+if [ "${USE_AHL_REF:-true}" = "true" ]; then
+    AHL_MODEL_NAME="ahl_ref"
+    AHL_BIN="${AHL_REF_SERVER_BIN:-transaction_server_ahlref}"
+else
+    AHL_MODEL_NAME="ahl"
+    AHL_BIN="transaction_server"
+fi
+MODELS=("default" "${AHL_MODEL_NAME}")
 MODEL_SHARDS=( "${TEESHARD_SHARD_NUM:-25}"   "${AHL_SHARD_NUM:-8}" )
 MODEL_REPLICAS=( "${TEESHARD_REPLICAS:-40}" "${AHL_REPLICAS:-125}" )
 MODEL_SAT_QPS=( "${TEESHARD_SAT_QPS_LAN:-5000}" "${AHL_SAT_QPS_LAN:-5000}" )
-MODEL_BINS=("transaction_server" "transaction_server")
+MODEL_BINS=("transaction_server" "${AHL_BIN}")
 MODEL_EXTRA_ARGS=("" "")
 MODEL_CLIENT_ARGS=("" "")
 MODEL_FORCE_LEADER=("true" "true")
@@ -73,7 +80,16 @@ echo "============================================================"
 for idx in "${!MODELS[@]}"; do
     model="${MODELS[$idx]}"; s="${MODEL_SHARDS[$idx]}"; r="${MODEL_REPLICAS[$idx]}"; sat_qps="${MODEL_SAT_QPS[$idx]}"
     MODEL_NAME="${model}"; SERVER_BIN="${MODEL_BINS[$idx]}"; SERVER_EXTRA_ARGS="${MODEL_EXTRA_ARGS[$idx]}"
-    CLIENT_EXTRA_ARGS="${MODEL_CLIENT_ARGS[$idx]}"; FORCE_DISTRIBUTED_LEADER="${MODEL_FORCE_LEADER[$idx]}"; MODEL_PARAMS_PREFIX=""
+    CLIENT_EXTRA_ARGS="${MODEL_CLIENT_ARGS[$idx]}"; FORCE_DISTRIBUTED_LEADER="${MODEL_FORCE_LEADER[$idx]}"
+    if [ "${model}" = "ahl_ref" ]; then
+        REF_NODE_COUNT="${AHL_REF_NODE_COUNT:-20}"
+        REF_GROUP="${AHL_REF_GROUP:-RefC}"
+        REF_DEBUG="${AHL_REF_DEBUG:-false}"
+        MODEL_PARAMS_PREFIX="ref_committee=true;ref_group=${REF_GROUP};ref_nodes=${REF_NODE_COUNT}"
+    else
+        REF_NODE_COUNT=0
+        MODEL_PARAMS_PREFIX=""
+    fi
     for b in "${_batches[@]}"; do
         run_one_model "${model}" "${s}" "${r}" "${sat_qps}" "${b}" "${PAYLOAD_SIZE}" "${CROSS_RATIO}"
     done

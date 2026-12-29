@@ -113,7 +113,8 @@ FORCE_DISTRIBUTED_LEADER="false"
 for i in "${!NODE_COUNTS[@]}"; do
     shard_size="${GEARBOX_SHARD_SIZES[$i]}"
     shard_num="${GEARBOX_SHARD_NUMS[$i]}"
-    total_nodes="${NODE_COUNTS[$i]}"
+    target_nodes="${NODE_COUNTS[$i]}"
+    total_nodes=$((shard_num * shard_size))
 
     # 与其它 non-SGX 脚本保持同一 fallback；model_config.env 里若设了
     # GEARBOX_QUORUM_RATIO，会覆盖这里的默认值（_lib.sh 在最顶部 source 该文件）。
@@ -139,7 +140,7 @@ for i in "${!NODE_COUNTS[@]}"; do
     MODEL_PARAMS_PREFIX="gearbox_quorum_ratio=${quorum_ratio};gearbox_liveness_percent=${GEARBOX_LIVENESS_PERCENT};gearbox_quorum_size=${quorum_size};gearbox_heartbeat_blocks=${GEARBOX_HEARTBEAT_BLOCKS};gearbox_cc_rtt_ms=${GEARBOX_CC_RTT_MS}"
 
     echo ""
-    echo "===== gearbox nodes=${total_nodes} (${shard_num} shards × ${shard_size} replicas) ====="
+    echo "===== gearbox target_nodes=${target_nodes} actual_nodes=${total_nodes} (${shard_num} shards × ${shard_size} replicas) ====="
     run_one_model "gearbox" "${shard_num}" "${shard_size}" "${SAT_QPS_GEARBOX}" \
         "${FIXED_BATCH}" "${FIXED_PAYLOAD}" "${CROSS_RATIO}"
 done

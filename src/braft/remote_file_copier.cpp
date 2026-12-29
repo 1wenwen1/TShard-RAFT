@@ -17,6 +17,7 @@
 //          Xiong,Kai(xiongkai@baidu.com)
 
 #include "braft/remote_file_copier.h"
+#include "braft/crypto_auth.h"
 
 #include <gflags/gflags.h>
 #include <butil/strings/string_piece.h>
@@ -94,7 +95,13 @@ int RemoteFileCopier::read_piece_of_file(
     GetFileResponse response;
     FileService_Stub stub(&_channel);
     cntl.set_timeout_ms(timeout_ms);
+    if (!rpc_auth::sign(&request)) {
+        return EINVAL;
+    }
     stub.get_file(&cntl, &request, &response, NULL);
+    if (!cntl.Failed() && !rpc_auth::verify(response, cntl.response_attachment())) {
+        cntl.SetFailed(EPERM, "GetFileResponse ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         LOG(WARNING) << "Fail to issue RPC, " << cntl.ErrorText();
         return cntl.ErrorCode();
@@ -238,6 +245,7 @@ void RemoteFileCopier::Session::send_next_rpc() {
         }
     }
     _request.set_count(new_max_count);
+    LOG_IF(ERROR, !rpc_auth::sign(&_request)) << "Fail to ECDSA-sign GetFileRequest";
     _rpc_call = _cntl.call_id();
     FileService_Stub stub(_channel);
     AddRef();  // Release in on_rpc_returned
@@ -251,6 +259,9 @@ void RemoteFileCopier::Session::on_rpc_returned() {
     std::unique_lock<raft_mutex_t> lck(_mutex);
     if (_finished) {
         return;
+    }
+    if (!_cntl.Failed() && !rpc_auth::verify(_response, _cntl.response_attachment())) {
+        _cntl.SetFailed(EPERM, "GetFileResponse ECDSA signature verification failed");
     }
     if (_cntl.Failed()) {
         // Reset count to make next rpc retry the previous one

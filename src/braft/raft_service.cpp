@@ -18,6 +18,7 @@
 #include <butil/logging.h>
 #include <brpc/server.h>
 #include "braft/raft_service.h"
+#include "braft/crypto_auth.h"
 #include "braft/raft.h"
 #include "braft/node.h"
 #include "braft/node_manager.h"
@@ -32,9 +33,17 @@ void RaftServiceImpl::pre_vote(google::protobuf::RpcController* cntl_base,
                           const RequestVoteRequest* request,
                           RequestVoteResponse* response,
                           google::protobuf::Closure* done) {
-    brpc::ClosureGuard done_guard(done);
     brpc::Controller* cntl =
         static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
+    brpc::ClosureGuard done_guard(done);
 
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
@@ -62,9 +71,17 @@ void RaftServiceImpl::request_vote(google::protobuf::RpcController* cntl_base,
                           const RequestVoteRequest* request,
                           RequestVoteResponse* response,
                           google::protobuf::Closure* done) {
-    brpc::ClosureGuard done_guard(done);
     brpc::Controller* cntl =
         static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
+    brpc::ClosureGuard done_guard(done);
 
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
@@ -91,9 +108,17 @@ void RaftServiceImpl::append_entries(google::protobuf::RpcController* cntl_base,
                             const AppendEntriesRequest* request,
                             AppendEntriesResponse* response,
                             google::protobuf::Closure* done) {
-    brpc::ClosureGuard done_guard(done);
     brpc::Controller* cntl =
         static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request, cntl->request_attachment())) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
+    brpc::ClosureGuard done_guard(done);
 
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
@@ -119,6 +144,14 @@ void RaftServiceImpl::install_snapshot(google::protobuf::RpcController* cntl_bas
                               google::protobuf::Closure* done) {
     brpc::Controller* cntl =
         static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
 
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
@@ -146,6 +179,14 @@ void RaftServiceImpl::timeout_now(::google::protobuf::RpcController* controller,
                                   ::google::protobuf::Closure* done) {
     brpc::Controller* cntl =
         static_cast<brpc::Controller*>(controller);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
 
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
@@ -173,6 +214,14 @@ void RaftServiceImpl::store_chunk(google::protobuf::RpcController* cntl_base,
                                   StoreChunkResponse* response,
                                   google::protobuf::Closure* done) {
     brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
         cntl->SetFailed(EINVAL, "peer_id invalid");
@@ -194,6 +243,14 @@ void RaftServiceImpl::get_chunk(google::protobuf::RpcController* cntl_base,
                                 GetChunkResponse* response,
                                 google::protobuf::Closure* done) {
     brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
         cntl->SetFailed(EINVAL, "peer_id invalid");
@@ -215,6 +272,14 @@ void RaftServiceImpl::prepare(google::protobuf::RpcController* cntl_base,
                               PrepareResponse* response,
                               google::protobuf::Closure* done) {
     brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
         cntl->SetFailed(EINVAL, "peer_id invalid");
@@ -236,6 +301,14 @@ void RaftServiceImpl::commit(google::protobuf::RpcController* cntl_base,
                              CommitResponse* response,
                              google::protobuf::Closure* done) {
     brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
         cntl->SetFailed(EINVAL, "peer_id invalid");
@@ -257,6 +330,14 @@ void RaftServiceImpl::abort(google::protobuf::RpcController* cntl_base,
                             AbortResponse* response,
                             google::protobuf::Closure* done) {
     brpc::Controller* cntl = static_cast<brpc::Controller*>(cntl_base);
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     PeerId peer_id;
     if (0 != peer_id.parse(request->peer_id())) {
         cntl->SetFailed(EINVAL, "peer_id invalid");

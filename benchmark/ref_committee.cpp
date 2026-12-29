@@ -8,6 +8,7 @@
 
 #include <braft/route_table.h>
 #include <braft/raft.pb.h>
+#include <braft/tx_crypto.h>
 
 #include "transaction.pb.h"
 
@@ -23,7 +24,10 @@ namespace transaction {
 
 namespace {
 
-// One delivery attempt against |leader|; returns true on a clean RPC.
+using ::braft::rpc_auth::verify;
+using ::transaction::auth::verify;
+
+// One delivery attempt against |leader|; returns true on a clean, verified RPC.
 template <typename StubT, typename ReqT, typename RespT, typename MethodT>
 bool try_rpc(std::shared_ptr<brpc::Channel> channel,
              const braft::PeerId& leader,
@@ -34,6 +38,9 @@ bool try_rpc(std::shared_ptr<brpc::Channel> channel,
     brpc::Controller cntl;
     cntl.set_timeout_ms(FLAGS_ref_rpc_timeout_ms);
     (stub.*method)(&cntl, &req, resp, NULL);
+    if (!cntl.Failed() && !verify(*resp)) {
+        cntl.SetFailed(EPERM, "ECDSA signature verification failed");
+    }
     if (cntl.Failed()) {
         LOG(WARNING) << "RefCommittee RPC to " << leader
                      << " failed: " << cntl.ErrorText();
@@ -114,6 +121,10 @@ bool RefCommittee::submit_begin(const std::string& tx_id,
         LOG(ERROR) << "[RefCommittee] begin: unparsable tx_data tx=" << tx_id;
         return false;
     }
+    if (!transaction::auth::sign(&req)) {
+        LOG(ERROR) << "[RefCommittee] begin: fail to ECDSA-sign tx=" << tx_id;
+        return false;
+    }
 
     for (int attempt = 0; attempt <= FLAGS_ref_rpc_retries; ++attempt) {
         braft::PeerId leader;
@@ -145,6 +156,10 @@ bool RefCommittee::submit_vote(const std::string& tx_id, bool ok, const std::str
     req.set_tx_id(tx_id);
     req.set_ok(ok);
     req.set_message(message);
+    if (!transaction::auth::sign(&req)) {
+        LOG(ERROR) << "[RefCommittee] vote: fail to ECDSA-sign tx=" << tx_id;
+        return false;
+    }
 
     for (int attempt = 0; attempt <= FLAGS_ref_rpc_retries; ++attempt) {
         braft::PeerId leader;
@@ -175,6 +190,10 @@ bool RefCommittee::submit_committed(const std::string& tx_id, bool ok) {
     RefCommitted req;
     req.set_tx_id(tx_id);
     req.set_ok(ok);
+    if (!transaction::auth::sign(&req)) {
+        LOG(ERROR) << "[RefCommittee] committed: fail to ECDSA-sign tx=" << tx_id;
+        return false;
+    }
 
     for (int attempt = 0; attempt <= FLAGS_ref_rpc_retries; ++attempt) {
         braft::PeerId leader;
@@ -215,6 +234,10 @@ bool RefCommittee::submit_decision(const std::string& tx_id,
     req.set_committed(committed);
     req.set_ack_wait_us(ack_wait_us);
     req.set_ref_total_us(ref_total_us);
+    if (!transaction::auth::sign(&req)) {
+        LOG(ERROR) << "[RefCommittee] decision: fail to ECDSA-sign tx=" << tx_id;
+        return false;
+    }
 
     for (int attempt = 0; attempt <= FLAGS_ref_rpc_retries; ++attempt) {
         braft::PeerId leader;
@@ -261,6 +284,10 @@ bool RefCommittee::send_prepare(const std::string& target_shard,
         req.set_peer_id(leader.to_string());
         req.set_tx_data(tx_data);
         req.set_coordinator_shard(_ref_group);
+        if (!braft::rpc_auth::sign(&req)) {
+            bthread_usleep(2000);
+            continue;
+        }
         braft::PrepareResponse resp;
         if (try_rpc<braft::RaftService_Stub>(channel, leader, req, &resp,
                                              &braft::RaftService_Stub::prepare)) {
@@ -293,6 +320,10 @@ bool RefCommittee::send_commit(const std::string& target_shard,
         req.set_tx_id(tx_id);
         req.set_group_id(target_shard);
         req.set_peer_id(leader.to_string());
+        if (!braft::rpc_auth::sign(&req)) {
+            bthread_usleep(2000);
+            continue;
+        }
         braft::CommitResponse resp;
         if (try_rpc<braft::RaftService_Stub>(channel, leader, req, &resp,
                                              &braft::RaftService_Stub::commit)) {
@@ -323,6 +354,10 @@ bool RefCommittee::send_abort(const std::string& target_shard,
         req.set_tx_id(tx_id);
         req.set_group_id(target_shard);
         req.set_peer_id(leader.to_string());
+        if (!braft::rpc_auth::sign(&req)) {
+            bthread_usleep(2000);
+            continue;
+        }
         braft::AbortResponse resp;
         if (try_rpc<braft::RaftService_Stub>(channel, leader, req, &resp,
                                              &braft::RaftService_Stub::abort)) {

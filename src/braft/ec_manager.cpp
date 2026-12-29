@@ -1,4 +1,5 @@
 #include "braft/ec_manager.h"
+#include "braft/crypto_auth.h"
 #include "braft/node.h"
 #include "braft/raft.pb.h"
 #include "braft/util.h"
@@ -182,11 +183,14 @@ bool ECManager::verify_reconstruction(const std::string& original_data, int64_t 
         request.set_source_shard(self_shard);
         request.set_group_id(peers[i].second);
         request.set_peer_id(peers[i].first.to_string());
+        if (!rpc_auth::sign(&request)) {
+            continue;
+        }
 
         GetChunkResponse response;
         stub.get_chunk(&cntl, &request, &response, NULL);
 
-        if (!cntl.Failed() && response.success()) {
+        if (!cntl.Failed() && rpc_auth::verify(response) && response.success()) {
             fetched_chunks.push_back(response.chunk_data());
             fetched_indices.push_back(i);
             if (fetched_chunks.size() >= (size_t)_k) break;
@@ -285,17 +289,30 @@ void* chunk_send_bthread(void* varg) {
         request.set_peer_id(a->peer.to_string());
         request.set_term(a->term);
         request.set_ec_seq(a->ec_seq);
+        if (!rpc_auth::sign(&request)) {
+            LOG(WARNING) << "[EC] store_chunk failed to ECDSA-sign height=" << a->height
+                         << " chunk=" << a->chunk_index << " to " << a->peer;
+            break;
+        }
 
         StoreChunkResponse response;
         stub.store_chunk(&cntl, &request, &response, NULL);
 
-        if (!cntl.Failed() && response.success()) {
-            ok = true;
+        if (!cntl.Failed()) {
+            if (!rpc_auth::verify(response)) {
+                LOG(WARNING) << "[EC] store_chunk response ECDSA verification failed height="
+                             << a->height << " chunk=" << a->chunk_index << " from " << a->peer;
+            } else if (response.success()) {
+                ok = true;
+            } else {
+                LOG(WARNING) << "[EC] store_chunk rejected/failed height=" << a->height
+                             << " chunk=" << a->chunk_index << " to " << a->peer
+                             << " err=holder rejected (stale generation)";
+            }
         } else {
             LOG(WARNING) << "[EC] store_chunk rejected/failed height=" << a->height
                          << " chunk=" << a->chunk_index << " to " << a->peer
-                         << " err=" << (cntl.Failed() ? cntl.ErrorText()
-                                                      : "holder rejected (stale generation)");
+                         << " err=" << cntl.ErrorText();
         }
     } while (false);
 
@@ -378,6 +395,23 @@ bool ECManager::encode_and_distribute_sync(
                      << " ACKs — block will not be proposed";
         return false;
     }
+    {
+        std::lock_guard<std::mutex> lock(_barrier_mutex);
+        _last_barrier[block_height] = BarrierInfo{term, ec_seq, acks};
+    }
+    return true;
+}
+
+bool ECManager::get_barrier_info(int64_t block_height,
+                                 int64_t* term, int64_t* ec_seq, int* acked) const {
+    std::lock_guard<std::mutex> lock(_barrier_mutex);
+    auto it = _last_barrier.find(block_height);
+    if (it == _last_barrier.end()) {
+        return false;
+    }
+    if (term) *term = it->second.term;
+    if (ec_seq) *ec_seq = it->second.ec_seq;
+    if (acked) *acked = it->second.acked;
     return true;
 }
 
@@ -438,10 +472,13 @@ static void* chunk_fetch_bthread(void* varg) {
     request.set_source_shard(*a->self_shard);
     request.set_group_id(a->peer->second);
     request.set_peer_id(a->peer->first.to_string());
+    if (!rpc_auth::sign(&request)) {
+        return NULL;
+    }
 
     GetChunkResponse response;
     stub.get_chunk(&cntl, &request, &response, NULL);
-    if (!cntl.Failed() && response.success() && !response.chunk_data().empty()) {
+    if (!cntl.Failed() && rpc_auth::verify(response) && response.success() && !response.chunk_data().empty()) {
         a->ok = true;
         a->term = response.term();
         a->ec_seq = response.ec_seq();
@@ -633,22 +670,30 @@ int64_t ECManager::discover_max_height(const std::string& self_shard,
             request.set_source_shard(self_shard);
             request.set_group_id(peers[pi].second);
             request.set_peer_id(peers[pi].first.to_string());
+            if (!rpc_auth::sign(&request)) {
+                continue;
+            }
 
             GetChunkResponse response;
             stub.get_chunk(&cntl, &request, &response, NULL);
 
             // [EC-DBG] per-probe result — distinguish RPC failure from "no chunk".
+            bool sig_ok = false;
             if (cntl.Failed()) {
                 LOG(INFO) << "[Shard-Recovery] probe h=" << mid << " t=" << t
                           << " peer=" << peers[pi].first << " chunk=" << chunk_index
                           << " RPC_FAIL(" << cntl.ErrorCode() << ") " << cntl.ErrorText();
+            } else if (!(sig_ok = rpc_auth::verify(response))) {
+                LOG(WARNING) << "[Shard-Recovery] probe h=" << mid << " t=" << t
+                             << " peer=" << peers[pi].first << " chunk=" << chunk_index
+                             << " SIG_FAIL";
             } else {
                 LOG(INFO) << "[Shard-Recovery] probe h=" << mid << " t=" << t
                           << " peer=" << peers[pi].first << " chunk=" << chunk_index
                           << " success=" << response.success();
             }
 
-            if (!cntl.Failed() && response.success()) {
+            if (!cntl.Failed() && sig_ok && response.success()) {
                 found = true;
             }
         }

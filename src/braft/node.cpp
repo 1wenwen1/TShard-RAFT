@@ -22,6 +22,7 @@
 #include <brpc/channel.h>
 
 #include "braft/errno.pb.h"
+#include "braft/crypto_auth.h"
 #include "braft/util.h"
 #include "braft/raft.h"
 #include "braft/raft.pb.h"
@@ -1574,6 +1575,12 @@ struct OnRequestVoteRPCDone : public google::protobuf::Closure {
 	                         << " error: " << cntl.ErrorText();
                 break;
             }
+            if (!rpc_auth::verify(response)) {
+                LOG(WARNING) << "node " << node->node_id()
+                             << " received RequestVoteResponse from " << peer
+                             << " with invalid ECDSA signature";
+                break;
+            }
             node->handle_request_vote_response(peer, term, ctx_version, response);
         } while (0);
         delete this;
@@ -1687,6 +1694,12 @@ struct OnPreVoteRPCDone : public google::protobuf::Closure {
                              << " error: " << cntl.ErrorText();
                 break;
             }
+            if (!rpc_auth::verify(response)) {
+                LOG(WARNING) << "node " << node->node_id()
+                             << " received PreVote response from " << peer
+                             << " with invalid ECDSA signature";
+                break;
+            }
             node->handle_pre_vote_response(peer, term, ctx_version, response);
         } while (0);
         delete this;
@@ -1758,6 +1771,12 @@ void NodeImpl::pre_vote(std::unique_lock<raft_mutex_t>* lck, bool triggered) {
         done->request.set_term(_current_term + 1); // next term
         done->request.set_last_log_index(last_log_id.index);
         done->request.set_last_log_term(last_log_id.term);
+        if (!rpc_auth::sign(&done->request)) {
+            LOG(ERROR) << "node " << _group_id << ":" << _server_id
+                       << " failed to ECDSA-sign pre_vote request";
+            delete done;
+            continue;
+        }
 
         RaftService_Stub stub(&channel);
         stub.pre_vote(&done->cntl, &done->request, &done->response, done);
@@ -1870,6 +1889,12 @@ void NodeImpl::request_peers_to_vote(const std::set<PeerId>& peers,
                 ->set_peer_id(disrupted_leader.peer_id.to_string());
             done->request.mutable_disrupted_leader()
                 ->set_term(disrupted_leader.term);
+        }
+        if (!rpc_auth::sign(&done->request)) {
+            LOG(ERROR) << "node " << _group_id << ":" << _server_id
+                       << " failed to ECDSA-sign request_vote request";
+            delete done;
+            continue;
         }
 
         RaftService_Stub stub(&channel);
@@ -3014,9 +3039,6 @@ bool NodeImpl::handle_out_of_order_append_entries(brpc::Controller* cntl,
     bool rc = _append_entries_cache->store(rpc);
     if (!rc && _append_entries_cache->empty()) {
         delete _append_entries_cache;
-    delete _ec_manager;
-    delete _tx_coordinator;
-    delete _block_producer;
         _append_entries_cache = NULL;
     }
     return rc;
@@ -3029,9 +3051,6 @@ void NodeImpl::check_append_entries_cache(int64_t local_last_index) {
     _append_entries_cache->process_runable_rpcs(local_last_index);
     if (_append_entries_cache->empty()) {
         delete _append_entries_cache;
-    delete _ec_manager;
-    delete _tx_coordinator;
-    delete _block_producer;
         _append_entries_cache = NULL;
     }
 }
@@ -3042,9 +3061,6 @@ void NodeImpl::clear_append_entries_cache() {
     }
     _append_entries_cache->clear();
     delete _append_entries_cache;
-    delete _ec_manager;
-    delete _tx_coordinator;
-    delete _block_producer;
     _append_entries_cache = NULL;
 }
 

@@ -19,6 +19,7 @@
 #include <braft/raft.h>
 #include <braft/util.h>
 #include <braft/route_table.h>
+#include <braft/tx_crypto.h>
 #include <butil/fast_rand.h>
 #include <butil/logging.h>
 #include <bvar/bvar.h>
@@ -172,6 +173,15 @@ public:
             }
             if (cntl.ErrorCode() != brpc::ELIMIT && cntl.ErrorCode() != EAGAIN) {
                 braft::rtb::update_leader(_group, braft::PeerId());
+            }
+            return;
+        }
+        if (!transaction::auth::verify(response)) {
+            int64_t failed = g_failed_req.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (failed <= 10 || failed % 1000 == 0) {
+                LOG(WARNING) << "SubmitTx response ECDSA verification failed count=" << failed
+                             << " group=" << _group
+                             << " remote=" << cntl.remote_side();
             }
             return;
         }
@@ -354,6 +364,13 @@ static void* sender(void* arg) {
         if (FLAGS_payload_size > 0) tx->set_payload(g_payload_data);
         tx->set_receiver_shard(receiver_shard);
         tx->set_start_timestamp_us(loop_start_us); // [CO-fix] use intended dispatch time
+
+        if (!transaction::auth::sign(tx) || !transaction::auth::sign(&done->request)) {
+            LOG(ERROR) << "Failed to ECDSA-sign transaction/request for group=" << group;
+            delete done;
+            pace_advance(loop_start_us, interval_us, &next_send_time_us);
+            continue;
+        }
 
         g_inflight_req.fetch_add(1, std::memory_order_relaxed);
         g_sent_req.fetch_add(1, std::memory_order_relaxed);

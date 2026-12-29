@@ -13,7 +13,7 @@ ships the TDX (TEE) build chain for the trusted-execution deployments.
 
 ## Paper
 
-> **TEEShard: Breaking the Safety–Scalability Tradeoff of BFT Sharding**
+> **TeeShard: Rethinking Trust in BFT Sharding via Trusted Execution**
 >
 > *Preprint available upon request.*
 

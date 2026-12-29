@@ -107,14 +107,19 @@ else
             fi
         fi
 
-        if command -v strings >/dev/null 2>&1; then
+        if [ "${b}" = "transaction_server" ] && command -v strings >/dev/null 2>&1; then
             strings "${bin}" | grep -q "saturate_blocks_for_tps" \
                 && ok "${b}: saturation flags present" \
                 || bad "${b}: saturation flags missing (stale binary?)"
             strings "${bin}" | grep -q "__PAD__" \
                 && ok "${b}: block padding present" \
                 || bad "${b}: block padding marker missing"
-            strings "${bin}" | grep -q "gearbox_quorum_ratio"                 && ok "${b}: gearbox_quorum_ratio present"                 || bad "${b}: gearbox_quorum_ratio missing (stale binary?)"
+            strings "${bin}" | grep -q "gearbox_quorum_ratio" \
+                && ok "${b}: gearbox_quorum_ratio present" \
+                || bad "${b}: gearbox_quorum_ratio missing (stale binary?)"
+            strings "${bin}" | grep -q "require_twopc_proof" \
+                && ok "${b}: require_twopc_proof present" \
+                || bad "${b}: require_twopc_proof missing (stale binary?)"
         fi
     done
 

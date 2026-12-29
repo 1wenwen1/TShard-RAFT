@@ -97,7 +97,8 @@ FORCE_DISTRIBUTED_LEADER="false"
 for i in "${!NODE_COUNTS[@]}"; do
     shard_size="${GEARBOX_SHARD_SIZES[$i]}"
     shard_num="${GEARBOX_SHARD_NUMS[$i]}"
-    total_nodes="${NODE_COUNTS[$i]}"
+    target_nodes="${NODE_COUNTS[$i]}"
+    total_nodes=$((shard_num * shard_size))
 
     # Seed-leader: node 0 alone fires early and wins; small quorum so it can
     # collect within the election window even with large shards & WAN.
@@ -115,7 +116,7 @@ for i in "${!NODE_COUNTS[@]}"; do
     MODEL_PARAMS_PREFIX="gearbox_quorum_ratio=${quorum_ratio};gearbox_liveness_percent=${GEARBOX_LIVENESS_PERCENT};gearbox_quorum_size=${quorum_size};gearbox_heartbeat_blocks=${GEARBOX_HEARTBEAT_BLOCKS};gearbox_cc_rtt_ms=${GEARBOX_CC_RTT_MS}"
 
     echo ""
-    echo "===== gearbox nodes=${total_nodes} (${shard_num} shards × ${shard_size} replicas) ====="
+    echo "===== gearbox target_nodes=${target_nodes} actual_nodes=${total_nodes} (${shard_num} shards × ${shard_size} replicas) ====="
     run_one_model "gearbox" "${shard_num}" "${shard_size}" "${SAT_QPS_GEARBOX_WAN}" \
         "${FIXED_BATCH}" "${FIXED_PAYLOAD}" "${CROSS_RATIO}"
 done

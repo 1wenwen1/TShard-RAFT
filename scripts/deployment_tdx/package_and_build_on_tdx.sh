@@ -143,7 +143,7 @@ scp -r -i "${KEY_FILE}" ${SSH_OPTS} \
     "${TDX_BIN_DIR}/libs/"
 
 mkdir -p "${REPO_ROOT}/scripts/libs"
-for bin in transaction_server transaction_client; do
+for bin in transaction_server transaction_client transaction_server_ahlref; do
     if [ -f "${TDX_BIN_DIR}/libs/${bin}" ]; then
         cp -f "${TDX_BIN_DIR}/libs/${bin}" "${REPO_ROOT}/scripts/"
         cp -f "${TDX_BIN_DIR}/libs/${bin}" "${TDX_BIN_DIR}/"

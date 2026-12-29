@@ -64,6 +64,12 @@ public:
             const std::string& group_id, int64_t term, int64_t ec_seq,
             int required_acks, int64_t timeout_ms);
 
+    // Retrieve the latest successful EC barrier certificate metadata for a
+    // block height produced by this node (leader). Returns false if no EC
+    // barrier record exists for |block_height|.
+    bool get_barrier_info(int64_t block_height,
+                          int64_t* term, int64_t* ec_seq, int* acked) const;
+
     // Returns true iff the chunk was accepted. A tagged chunk whose
     // (term, ec_seq) is smaller than the slot's current tag is rejected, so an
     // older generation can never overwrite a newer one. An empty slot accepts
@@ -103,6 +109,12 @@ private:
         std::string data;
     };
 
+    struct BarrierInfo {
+        int64_t term = 0;
+        int64_t ec_seq = 0;
+        int acked = 0;
+    };
+
     void start_stats_dump_timer();
 
     int _k;
@@ -114,6 +126,9 @@ private:
     std::mutex _chunk_mutex;
     // [source_shard][height][chunk_index] -> newest generation of that chunk
     std::map<std::string, std::map<int64_t, std::map<int, StoredChunk>>> _chunks_storage;
+
+    mutable std::mutex _barrier_mutex;
+    std::map<int64_t, BarrierInfo> _last_barrier;
 };
 
 } // namespace braft

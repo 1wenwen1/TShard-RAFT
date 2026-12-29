@@ -45,7 +45,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 # Source paths — CONTROLLER_DIR = ROOT_DIR on the remote (/root/controller_dist_core)
 CONTROLLER_DIR="${ROOT_DIR}"
 SCALABILITY_DIR="${CONTROLLER_DIR}/scalability"
-FAULT_INJECT_DIR="${SCRIPT_DIR}/WAN"
+FAULT_INJECT_DIR="${SCRIPT_DIR}"
 
 LIB="${SCALABILITY_DIR}/_lib.sh"
 if [ -f "${LIB}" ]; then
@@ -120,7 +120,7 @@ SERVER_READY_CHECK_INTERVAL_SEC="${SERVER_READY_CHECK_INTERVAL_SEC:-1}"
 SERVER_READY_CONNECT_TIMEOUT_SEC="${SERVER_READY_CONNECT_TIMEOUT_SEC:-0.3}"
 
 # Output paths
-RESULTS_DIR="${RESULTS_DIR:-${SCRIPT_DIR}/WAN}"
+RESULTS_DIR="${RESULTS_DIR:-${SCRIPT_DIR}}"
 RESULTS_CSV="${RESULTS_DIR}/fault_recovery_teeshard.csv"
 DEBUG_DIR="${RESULTS_DIR}/debug"
 RESET_RESULTS="${RESET_RESULTS:-false}"
@@ -192,7 +192,7 @@ RECOVERY_QPS="${RECOVERY_QPS:-1000}"
 export LOG_FETCH_NODES="${LOG_FETCH_NODES:-}"
 export LOG_FETCH_SHARDS="${LOG_FETCH_SHARDS:-}"
 
-if [ "${LOG_FETCH_DERIVE:-true}" = "true" ] && [ -x "${SCRIPT_DIR}/derive_runner.sh" ]; then
+if [ "${LOG_FETCH_DERIVE:-true}" = "true" ] && [ -f "${SCRIPT_DIR}/derive_runner.sh" ]; then
     SRC="${RUNNER}" \
     DST="${SCRIPT_DIR}/.derived/cluster_experiement.sh" \
     LOG_FETCH_SHARDS="${LOG_FETCH_SHARDS}" \
@@ -216,10 +216,7 @@ fi
 [ -z "${HOSTS_CSV}" ] && { echo "[error] HOSTS_CSV is empty — export HOSTS_CSV=a,b,c,..."; exit 1; }
 
 mkdir -p "${DEBUG_DIR}"
-
-if [ "${RESET_RESULTS}" = "true" ] || [ ! -f "${RESULTS_CSV}" ]; then
-    echo "Model,Shards,Replicas,TotalNodes,Duration,Warmup,Batch,Payload,TargetQPS,CrossRatio,EC,Block_TPS,Transaction_TPS,TPS_1s,Latency_avg_us,Latency_p50_us,Latency_p90_us,Latency_p99_us,Latency_p999_us,Latency_max_us,Count,Params" > "${RESULTS_CSV}"
-fi
+init_csv "${RESULTS_CSV}" "${RESET_RESULTS}"
 
 echo "============================================"
 echo " TEEShard EC Shard Recovery (full-shard kill + EC reconstruct)"

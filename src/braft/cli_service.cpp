@@ -15,6 +15,7 @@
 // Authors: Zhangyi Chen(chenzhangyi01@baidu.com)
 
 #include "braft/cli_service.h"
+#include "braft/crypto_auth.h"
 
 #include <brpc/controller.h>       // brpc::Controller
 #include "braft/node_manager.h"          // NodeManager
@@ -52,6 +53,14 @@ void CliServiceImpl::add_peer(::google::protobuf::RpcController* controller,
                               ::braft::AddPeerResponse* response,
                               ::google::protobuf::Closure* done) {
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "AddPeerRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     brpc::ClosureGuard done_guard(done);
     scoped_refptr<NodeImpl> node;
     butil::Status st = get_node(&node, request->group_id(), request->leader_id());
@@ -105,6 +114,14 @@ void CliServiceImpl::remove_peer(::google::protobuf::RpcController* controller,
                                  ::braft::RemovePeerResponse* response,
                                  ::google::protobuf::Closure* done) {
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "RemovePeerRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     brpc::ClosureGuard done_guard(done);
     scoped_refptr<NodeImpl> node;
     butil::Status st = get_node(&node, request->group_id(), request->leader_id());
@@ -138,6 +155,14 @@ void CliServiceImpl::reset_peer(::google::protobuf::RpcController* controller,
                                 ::braft::ResetPeerResponse* response,
                                 ::google::protobuf::Closure* done) {
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ResetPeerRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     brpc::ClosureGuard done_guard(done);
     scoped_refptr<NodeImpl> node;
     butil::Status st = get_node(&node, request->group_id(), request->peer_id());
@@ -179,6 +204,14 @@ void CliServiceImpl::snapshot(::google::protobuf::RpcController* controller,
                               ::google::protobuf::Closure* done) {
 
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "SnapshotRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     brpc::ClosureGuard done_guard(done);
     scoped_refptr<NodeImpl> node;
     butil::Status st = get_node(&node, request->group_id(), request->peer_id());
@@ -196,6 +229,14 @@ void CliServiceImpl::get_leader(::google::protobuf::RpcController* controller,
                                 ::braft::GetLeaderResponse* response,
                                 ::google::protobuf::Closure* done) {
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "GetLeaderRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     brpc::ClosureGuard done_guard(done);
     std::vector<scoped_refptr<NodeImpl> > nodes;
     if (request->has_peer_id()) {
@@ -289,6 +330,14 @@ void CliServiceImpl::change_peers(::google::protobuf::RpcController* controller,
                                   ::braft::ChangePeersResponse* response,
                                   ::google::protobuf::Closure* done) {
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "ChangePeersRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     brpc::ClosureGuard done_guard(done);
     scoped_refptr<NodeImpl> node;
     butil::Status st = get_node(&node, request->group_id(), request->leader_id());
@@ -325,6 +374,14 @@ void CliServiceImpl::transfer_leader(
                     ::braft::TransferLeaderResponse* response,
                     ::google::protobuf::Closure* done) {
     brpc::Controller* cntl = (brpc::Controller*)controller;
+    if (!rpc_auth::verify(*request)) {
+        cntl->SetFailed(EPERM, "TransferLeaderRequest ECDSA signature verification failed");
+        if (done) done->Run();
+        return;
+    }
+    done = crypto::wrap_signing_closure(cntl, done, [response]() {
+        return rpc_auth::sign(response);
+    });
     brpc::ClosureGuard done_guard(done);
     scoped_refptr<NodeImpl> node;
     butil::Status st = get_node(&node, request->group_id(), request->leader_id());

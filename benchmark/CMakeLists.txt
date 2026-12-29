@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.10)
 # ---- Benchmark Protobuf Generation -------------------------------------------
 add_custom_command(
     OUTPUT transaction.pb.cc transaction.pb.h
-    COMMAND ${Protobuf_PROTOC_EXECUTABLE}
+    COMMAND ${BRAFT_PROTOC}
     ARGS --cpp_out=${CMAKE_CURRENT_BINARY_DIR} -I${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/transaction.proto
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/transaction.proto
     COMMENT "Generating C++ from transaction.proto"
@@ -29,6 +29,7 @@ target_link_libraries(transaction_server_ahlref PRIVATE braft-static ${LINK_LIBS
 
 # ---- Defines -----------------------------------------------------------------
 foreach(TARGET_NAME transaction_client transaction_server transaction_server_ahlref)
+    add_dependencies(${TARGET_NAME} braft-static)
     target_include_directories(${TARGET_NAME} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_BINARY_DIR}

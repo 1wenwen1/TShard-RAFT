@@ -11,6 +11,7 @@
 #include <braft/transaction_coordinator.h>
 #include <braft/ec_manager.h>
 #include "braft/block_producer.h"
+#include <braft/tx_crypto.h>
 #include <bvar/bvar.h>
 #include "transaction.pb.h"
 #include <openssl/sha.h>
@@ -23,6 +24,10 @@
 #include <cstdint>
 #include <chrono>
 #include <fstream>
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#include <unistd.h>
 #include <vector>
 #include <algorithm>
 
@@ -368,12 +373,18 @@ public:
             }
 
             // Setting Protobuf metadata for the block
-            block.mutable_header()->set_height(_block_height.load() + 1);
-            block.mutable_header()->set_timestamp(butil::gettimeofday_us());
-            block.mutable_header()->set_tx_root("root"); 
-            block.mutable_header()->set_state_root("root");
-            block.mutable_header()->set_receipt_root("root");
-            block.mutable_header()->set_parent_hash("hash");
+            std::string parent_hash;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                parent_hash = _last_block_hash.empty()
+                    ? braft::crypto::sha256_string("genesis")
+                    : _last_block_hash;
+            }
+            if (!transaction::auth::fill_and_sign_block_header(
+                    &block, _block_height.load() + 1, butil::gettimeofday_us(), parent_hash)) {
+                LOG(ERROR) << "Failed to ECDSA-sign BlockHeader";
+                return result;
+            }
 
             //Adapt to ZeroOutputStream for Protobuf serialization
             butil::IOBuf data;
@@ -600,9 +611,18 @@ public:
                 break;
             }
 
+            if (block.header().height() != h) {
+                LOG(ERROR) << "[Shard-Recovery] Height mismatch at expected=" << h
+                           << " got=" << block.header().height() << " -- stopping recovery";
+                break;
+            }
             // Apply the recovered block.
             // process_block acquires _mutex internally; safe since no concurrency yet.
-            process_block(block);
+            if (!process_block(block)) {
+                LOG(ERROR) << "[Shard-Recovery] Block verification failed at height=" << h
+                           << " -- stopping recovery";
+                break;
+            }
             recovered++;
             last_good_height = h;
 
@@ -675,84 +695,160 @@ public:
             out << kv.first << " " << kv.second.balance << " " << kv.second.nonce << std::endl;
         }
         out.close();
-        save_twopc_state(writer->get_path() + "/twopc.bin");
+        if (!out) {
+            LOG(ERROR) << "Failed to write " << path;
+            done->status().set_error(EIO, "Failed to write state.bin");
+            done->Run();
+            return;
+        }
+        if (!save_twopc_state(writer->get_path() + "/twopc.bin")) {
+            done->status().set_error(EIO, "Failed to write twopc.bin");
+            done->Run();
+            return;
+        }
         done->Run();
     }
 
-    // Durable in-doubt 2PC state: the pending map (participant prepares and
-    // coordinator debits) and the decided map (coordinator decisions awaiting
-    // finalize). Written next to state.bin so a restart can re-drive instead of
-    // losing the transaction.
-    void save_twopc_state(const std::string& path) {
-        std::ofstream out(path, std::ios::binary);
+    // Durable in-doubt 2PC state: pending prepares/debits, decided coordinator
+    // outcomes awaiting finalize, applied outcome tombstones, and signed
+    // TwoPCProof certificates. Written atomically via tmp + fsync + rename.
+    bool save_twopc_state(const std::string& path) {
+        const std::string tmp_path = path + ".tmp";
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
         if (!out) {
-            LOG(WARNING) << "Failed to write " << path;
-            return;
+            LOG(ERROR) << "Failed to open " << tmp_path;
+            return false;
         }
-        out.write("TSH2PC01", 8);
+        auto wr_str = [&out](const std::string& s) {
+            uint32_t len = (uint32_t)s.size();
+            out.write((const char*)&len, 4);
+            if (len > 0) {
+                out.write(s.data(), len);
+            }
+        };
+        out.write("TSH2PC02", 8);
         uint32_t pending = (uint32_t)_pending_2pc_txs.size();
         out.write((const char*)&pending, 4);
         for (auto& kv : _pending_2pc_txs) {
             std::string txbuf;
             kv.second.SerializeToString(&txbuf);
-            uint32_t idlen = (uint32_t)kv.first.size();
-            out.write((const char*)&idlen, 4);
-            out.write(kv.first.data(), idlen);
-            uint32_t tlen = (uint32_t)txbuf.size();
-            out.write((const char*)&tlen, 4);
-            out.write(txbuf.data(), tlen);
+            wr_str(kv.first);
+            wr_str(txbuf);
         }
         uint32_t decided = (uint32_t)_decided_2pc.size();
         out.write((const char*)&decided, 4);
         for (auto& kv : _decided_2pc) {
-            uint32_t idlen = (uint32_t)kv.first.size();
-            out.write((const char*)&idlen, 4);
-            out.write(kv.first.data(), idlen);
+            wr_str(kv.first);
             int8_t st = (int8_t)kv.second;
             out.write((const char*)&st, 1);
         }
+        uint32_t outcomes = (uint32_t)_applied_2pc_outcomes.size();
+        out.write((const char*)&outcomes, 4);
+        for (auto& kv : _applied_2pc_outcomes) {
+            wr_str(kv.first);
+            int8_t st = kv.second;
+            out.write((const char*)&st, 1);
+        }
+        uint32_t proofs = (uint32_t)_2pc_proofs.size();
+        out.write((const char*)&proofs, 4);
+        for (auto& kv : _2pc_proofs) {
+            std::string pbuf;
+            kv.second.SerializeToString(&pbuf);
+            wr_str(kv.first);
+            wr_str(pbuf);
+        }
+        out.flush();
+        if (!out) {
+            LOG(ERROR) << "Failed to flush " << tmp_path;
+            out.close();
+            std::remove(tmp_path.c_str());
+            return false;
+        }
+        out.close();
+        int fd = ::open(tmp_path.c_str(), O_RDONLY);
+        if (fd >= 0) {
+            ::fsync(fd);
+            ::close(fd);
+        }
+        if (std::rename(tmp_path.c_str(), path.c_str()) != 0) {
+            LOG(ERROR) << "Failed to rename " << tmp_path << " -> " << path;
+            std::remove(tmp_path.c_str());
+            return false;
+        }
+        return true;
     }
 
-    bool load_twopc_state(const std::string& path) {
+    // Returns 1 on success, 0 if twopc.bin does not exist (legacy/empty snapshot),
+    // and -1 if twopc.bin exists but is corrupted.
+    int load_twopc_state(const std::string& path) {
         std::ifstream in(path, std::ios::binary);
         if (!in) {
-            return false;
+            return 0;
         }
         char magic[8];
         in.read(magic, 8);
-        if (!in || std::string(magic, 8) != std::string("TSH2PC01", 8)) {
-            LOG(WARNING) << "twopc.bin: bad magic, ignoring " << path;
-            return false;
+        if (!in) {
+            LOG(ERROR) << "twopc.bin: truncated header in " << path;
+            return -1;
+        }
+        const std::string magic_str(magic, 8);
+        if (magic_str != "TSH2PC01" && magic_str != "TSH2PC02") {
+            LOG(ERROR) << "twopc.bin: bad magic in " << path;
+            return -1;
         }
         auto rd_u32 = [&in](uint32_t* v) -> bool { return (bool)in.read((char*)v, 4); };
+        auto rd_str = [&in, &rd_u32](std::string* s) -> bool {
+            uint32_t len = 0;
+            if (!rd_u32(&len) || len > (1u << 20)) return false;
+            s->assign(len, '\0');
+            return len == 0 || (bool)in.read(&(*s)[0], len);
+        };
+        _pending_2pc_txs.clear();
+        _decided_2pc.clear();
+        _applied_2pc_outcomes.clear();
+        _2pc_proofs.clear();
         uint32_t pending = 0;
-        if (!rd_u32(&pending)) return false;
+        if (!rd_u32(&pending)) return -1;
         for (uint32_t i = 0; i < pending; ++i) {
-            uint32_t idlen = 0;
-            if (!rd_u32(&idlen) || idlen > (1u << 20)) return false;
-            std::string id(idlen, '\0');
-            if (!in.read(&id[0], idlen)) return false;
-            uint32_t tlen = 0;
-            if (!rd_u32(&tlen) || tlen > (1u << 20)) return false;
-            std::string txbuf(tlen, '\0');
-            if (!in.read(&txbuf[0], tlen)) return false;
+            std::string id, txbuf;
+            if (!rd_str(&id) || !rd_str(&txbuf)) return -1;
             Transaction tx;
-            if (tx.ParseFromString(txbuf)) {
-                _pending_2pc_txs[id] = tx;
-            }
+            if (!tx.ParseFromString(txbuf)) return -1;
+            _pending_2pc_txs[id] = tx;
         }
         uint32_t decided = 0;
-        if (!rd_u32(&decided)) return false;
+        if (!rd_u32(&decided)) return -1;
         for (uint32_t i = 0; i < decided; ++i) {
-            uint32_t idlen = 0;
-            if (!rd_u32(&idlen) || idlen > (1u << 20)) return false;
-            std::string id(idlen, '\0');
-            if (!in.read(&id[0], idlen)) return false;
+            std::string id;
             int8_t st = 0;
-            if (!in.read((char*)&st, 1)) return false;
+            if (!rd_str(&id) || !in.read((char*)&st, 1)) return -1;
             _decided_2pc[id] = (int)st;
         }
-        return true;
+        if (magic_str == "TSH2PC02") {
+            uint32_t outcomes = 0;
+            if (!rd_u32(&outcomes)) return -1;
+            for (uint32_t i = 0; i < outcomes; ++i) {
+                std::string id;
+                int8_t st = 0;
+                if (!rd_str(&id) || !in.read((char*)&st, 1)) return -1;
+                _applied_2pc_outcomes[id] = st;
+            }
+            uint32_t proofs = 0;
+            if (!rd_u32(&proofs)) return -1;
+            for (uint32_t i = 0; i < proofs; ++i) {
+                std::string id, pbuf;
+                if (!rd_str(&id) || !rd_str(&pbuf)) return -1;
+                braft::TwoPCProof proof;
+                if (!proof.ParseFromString(pbuf)) return -1;
+                if (!braft::rpc_auth::verify_twopc_proof(
+                        proof, id, proof.record_kind(), FLAGS_group)) {
+                    LOG(ERROR) << "twopc.bin: invalid TwoPCProof for tx=" << id;
+                    return -1;
+                }
+                _2pc_proofs[id] = proof;
+            }
+        }
+        return 1;
     }
 
     int on_snapshot_load(braft::SnapshotReader* reader) {
@@ -773,7 +869,10 @@ public:
             in >> acc >> bal >> nonce;
             _accounts[acc] = {bal, nonce};
         }
-        load_twopc_state(reader->get_path() + "/twopc.bin");
+        if (load_twopc_state(reader->get_path() + "/twopc.bin") < 0) {
+            LOG(ERROR) << "Snapshot load failed: corrupted twopc.bin";
+            return -1;
+        }
         return 0;
     }
 
@@ -801,8 +900,13 @@ public:
                 }
                 auto dit = _decided_2pc.find(kv.first);
                 if (dit != _decided_2pc.end()) {
+                    std::string proof_data;
+                    auto pit = _2pc_proofs.find(kv.first);
+                    if (pit != _2pc_proofs.end()) {
+                        pit->second.SerializeToString(&proof_data);
+                    }
                     launches.push_back(FinishLaunch{kv.first, tx.receiver_shard(),
-                                                    target_conf, dit->second > 0});
+                                                    target_conf, dit->second > 0, proof_data});
                 } else {
                     AbortRequest a;
                     a.set_tx_id(kv.first);
@@ -818,7 +922,7 @@ public:
         }
         for (auto& l : launches) {
             _node->transaction_coordinator()->finish(
-                l.tx_id, l.receiver_shard, l.target_conf, l.committed);
+                l.tx_id, l.receiver_shard, l.target_conf, l.committed, l.proof_data);
         }
         if (!launches.empty() || !undecided_aborts.empty()) {
             LOG(INFO) << "[2PC-Recovery] term=" << term
@@ -962,9 +1066,35 @@ private:
         std::string receiver_shard;
         std::string target_conf;
         bool committed;
+        std::string proof_data;
     };
 
-    void process_block(const Block& block) {
+    bool build_and_sign_twopc_proof(const std::string& tx_id,
+                                    int32_t kind,
+                                    int64_t block_height,
+                                    const std::string& block_hash,
+                                    braft::TwoPCProof* out) {
+        out->Clear();
+        out->set_shard_id(FLAGS_group);
+        out->set_block_height(block_height);
+        out->set_block_hash(block_hash);
+        out->set_record_kind(kind);
+        out->set_tx_id(tx_id);
+        if (_node && _node->ec_manager() && FLAGS_enable_ec) {
+            int64_t ec_term = 0;
+            int64_t ec_seq = 0;
+            int ec_acked = 0;
+            if (_node->ec_manager()->get_barrier_info(
+                    block_height, &ec_term, &ec_seq, &ec_acked)) {
+                out->set_ec_term(ec_term);
+                out->set_ec_seq(ec_seq);
+                out->set_ec_acked(ec_acked);
+            }
+        }
+        return braft::rpc_auth::sign(out);
+    }
+
+    bool process_block(const Block& block) {
         std::unique_lock<std::mutex> lock(_mutex);
         struct CoordinatorLaunch {
             std::string tx_id;
@@ -975,7 +1105,16 @@ private:
         std::vector<CoordinatorLaunch> coordinator_launches;
         std::vector<FinishLaunch> finish_launches;
         std::vector<ClientReply> client_replies;
-        _block_height.store(block.header().height());
+        if (!transaction::auth::verify_block(block)) {
+            LOG(ERROR) << "Block verification/ECDSA signature failed shard=" << FLAGS_group
+                       << " height=" << block.header().height();
+            return false;
+        }
+        const int64_t applied_height = block.header().height();
+        _block_height.store(applied_height);
+        _last_block_hash = braft::crypto::sha256_string(
+            transaction::auth::canonical(block.header()));
+        const std::string applied_block_hash = _last_block_hash;
 
         // [Block-TPS] Log committed block stats for block-based TPS measurement.
         // Counted BEFORE processing so we capture the exact block composition.
@@ -995,7 +1134,19 @@ private:
 
         // 1. Process Prepares (Participant)
         for (const auto& req : block.prepares()) {
+            if (_applied_2pc_outcomes.count(req.tx_id())) {
+                LOG(INFO) << "  [2PC] Late Prepare ignored (already finalized) tx=" << req.tx_id();
+                continue;
+            }
             _pending_2pc_txs[req.tx_id()] = req.tx();
+            braft::TwoPCProof proof;
+            if (build_and_sign_twopc_proof(req.tx_id(),
+                                           braft::rpc_auth::TWOPC_PROOF_PREPARE,
+                                           applied_height,
+                                           applied_block_hash,
+                                           &proof)) {
+                _2pc_proofs[req.tx_id()] = proof;
+            }
             if (is_leader()) {
                 _prepare_apply_map[req.tx_id()] = butil::gettimeofday_us();
             }
@@ -1008,6 +1159,8 @@ private:
 
                 if (tx.receiver_shard() == FLAGS_group) {
                     _pending_2pc_txs.erase(req.tx_id());
+                    _2pc_proofs.erase(req.tx_id());
+                    _applied_2pc_outcomes[req.tx_id()] = 1;
                     // [Participant] 作为真实的接收方，为目标账户充值
                     int64_t apply_start_us = butil::gettimeofday_us();
                     _accounts[tx.receiver()].balance += tx.amount();
@@ -1080,13 +1233,25 @@ private:
                     // The client is NOT replied here.
                     if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
                         _decided_2pc[req.tx_id()] = 1;
-                        std::string target_conf = FLAGS_peer_conf;
-                        auto cit = _shard_confs.find(tx.receiver_shard());
-                        if (cit != _shard_confs.end()) {
-                            target_conf = cit->second;
+                        std::string proof_data;
+                        braft::TwoPCProof proof;
+                        if (build_and_sign_twopc_proof(req.tx_id(),
+                                                       braft::rpc_auth::TWOPC_PROOF_DECISION_COMMIT,
+                                                       applied_height,
+                                                       applied_block_hash,
+                                                       &proof)) {
+                            _2pc_proofs[req.tx_id()] = proof;
+                            proof.SerializeToString(&proof_data);
                         }
-                        finish_launches.push_back(
-                            FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, true});
+                        if (is_leader()) {
+                            std::string target_conf = FLAGS_peer_conf;
+                            auto cit = _shard_confs.find(tx.receiver_shard());
+                            if (cit != _shard_confs.end()) {
+                                target_conf = cit->second;
+                            }
+                            finish_launches.push_back(
+                                FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, true, proof_data});
+                        }
                     } else {
                         LOG(INFO) << "  [2PC] duplicate COMMIT decision ignored tx=" << req.tx_id();
                     }
@@ -1095,6 +1260,8 @@ private:
                     // the commit. Reply the client and clear the state.
                     _pending_2pc_txs.erase(req.tx_id());
                     _decided_2pc.erase(req.tx_id());
+                    _2pc_proofs.erase(req.tx_id());
+                    _applied_2pc_outcomes[req.tx_id()] = 1;
                     queue_client_reply_locked(req.tx_id(), true, "Cross-shard tx committed successfully", &client_replies);
                 }
             } else {
@@ -1110,8 +1277,10 @@ private:
                 Transaction tx = _pending_2pc_txs[req.tx_id()];
 
                 if (tx.receiver_shard() == FLAGS_group) {
-                    // [Participant] 本地回滚丢弃，不操作资金
+                    // [Participant] 本地回滚丢弃，不操作资金，记录终态 tombstone
                     _pending_2pc_txs.erase(req.tx_id());
+                    _2pc_proofs.erase(req.tx_id());
+                    _applied_2pc_outcomes[req.tx_id()] = -1;
                     LOG(INFO) << "  [2PC] Participant Abort " << req.tx_id();
                 } else if (!req.finalize()) {
                     // [Coordinator] DECISION=ABORT (durable). Refund exactly
@@ -1119,13 +1288,25 @@ private:
                     if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
                         _decided_2pc[req.tx_id()] = -1;
                         _accounts[tx.sender()].balance += tx.amount();
-                        std::string target_conf = FLAGS_peer_conf;
-                        auto cit = _shard_confs.find(tx.receiver_shard());
-                        if (cit != _shard_confs.end()) {
-                            target_conf = cit->second;
+                        std::string proof_data;
+                        braft::TwoPCProof proof;
+                        if (build_and_sign_twopc_proof(req.tx_id(),
+                                                       braft::rpc_auth::TWOPC_PROOF_DECISION_ABORT,
+                                                       applied_height,
+                                                       applied_block_hash,
+                                                       &proof)) {
+                            _2pc_proofs[req.tx_id()] = proof;
+                            proof.SerializeToString(&proof_data);
                         }
-                        finish_launches.push_back(
-                            FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, false});
+                        if (is_leader()) {
+                            std::string target_conf = FLAGS_peer_conf;
+                            auto cit = _shard_confs.find(tx.receiver_shard());
+                            if (cit != _shard_confs.end()) {
+                                target_conf = cit->second;
+                            }
+                            finish_launches.push_back(
+                                FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, false, proof_data});
+                        }
                         LOG(INFO) << "  [2PC] Coordinator abort-refund tx=" << req.tx_id() << " to " << tx.sender();
                     } else {
                         LOG(INFO) << "  [2PC] duplicate ABORT decision ignored tx=" << req.tx_id();
@@ -1134,8 +1315,13 @@ private:
                     // [Coordinator] FINALIZE: participant acked the abort.
                     _pending_2pc_txs.erase(req.tx_id());
                     _decided_2pc.erase(req.tx_id());
+                    _2pc_proofs.erase(req.tx_id());
+                    _applied_2pc_outcomes[req.tx_id()] = -1;
                     queue_client_reply_locked(req.tx_id(), false, "Cross-shard tx aborted", &client_replies);
                 }
+            } else if (req.participant_tombstone() && !_applied_2pc_outcomes.count(req.tx_id())) {
+                _applied_2pc_outcomes[req.tx_id()] = -1;
+                LOG(INFO) << "  [2PC] Participant Abort tombstone recorded tx=" << req.tx_id();
             }
         }
 
@@ -1204,6 +1390,8 @@ private:
                     _batch_wait_map.erase(tid);
                     _block_build_us_map.erase(tid);
                     _consensus1_start_map.erase(tid);
+                }
+                if (is_leader()) {
                     queue_client_reply_locked(tx.tx_id(), true, "Intra tx processed successfully", &client_replies);
                 }
             } else {
@@ -1240,8 +1428,9 @@ private:
         }
         for (const auto& l : finish_launches) {
             _node->transaction_coordinator()->finish(
-                l.tx_id, l.receiver_shard, l.target_conf, l.committed);
+                l.tx_id, l.receiver_shard, l.target_conf, l.committed, l.proof_data);
         }
+        return true;
     }
     void on_prepare(const braft::PrepareRequest& request, braft::PrepareResponse* response, google::protobuf::Closure* done) override {
         brpc::ClosureGuard done_guard(done);
@@ -1255,6 +1444,11 @@ private:
         app_req.set_coordinator_shard(request.coordinator_shard());
         transaction::Transaction tx;
         if (tx.ParseFromString(request.tx_data())) {
+            if (!transaction::auth::verify(tx)) {
+                response->set_vote(false);
+                response->set_message("Transaction ECDSA verification failed");
+                return;
+            }
             {
                 std::unique_lock<std::mutex> lock(_mutex);
                 if (_accounts.find(tx.receiver()) == _accounts.end()) {
@@ -1271,16 +1465,45 @@ private:
             // impossible: the coordinator cannot commit on a vote that was
             // never applied.
             bool applied = false;
+            bool already_finalized = false;
+            bool proof_ok = false;
+            braft::TwoPCProof proof_copy;
             {
                 std::unique_lock<std::mutex> lock(_mutex);
                 applied = _2pc_cv.wait_for(
                     lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
                     [this, &request]() {
-                        return _pending_2pc_txs.count(request.tx_id()) > 0;
+                        return _pending_2pc_txs.count(request.tx_id()) > 0 ||
+                               _applied_2pc_outcomes.count(request.tx_id()) > 0;
                     });
+                if (applied) {
+                    if (_applied_2pc_outcomes.count(request.tx_id()) > 0) {
+                        already_finalized = true;
+                    } else {
+                        auto pit = _2pc_proofs.find(request.tx_id());
+                        if (pit != _2pc_proofs.end() &&
+                            braft::rpc_auth::verify_twopc_proof(
+                                pit->second, request.tx_id(),
+                                braft::rpc_auth::TWOPC_PROOF_PREPARE, FLAGS_group) &&
+                            (!FLAGS_enable_ec || !pit->second.has_ec_acked() ||
+                             pit->second.ec_acked() >= FLAGS_EC_K)) {
+                            proof_copy = pit->second;
+                            proof_ok = true;
+                        }
+                    }
+                }
             }
-            if (applied) {
+            if (already_finalized) {
+                response->set_vote(false);
+                response->set_message("Transaction already finalized");
+            } else if (applied && (!braft::FLAGS_require_twopc_proof || proof_ok)) {
+                if (proof_ok) {
+                    *response->mutable_prepare_proof() = proof_copy;
+                }
                 response->set_vote(true);
+            } else if (applied) {
+                response->set_vote(false);
+                response->set_message("Prepare proof gate not satisfied");
             } else {
                 response->set_vote(false);
                 response->set_message("Prepare not committed before timeout");
@@ -1297,19 +1520,31 @@ private:
             response->set_success(false);
             return;
         }
+        if (braft::FLAGS_require_twopc_proof) {
+            if (!request.has_decision_proof() ||
+                !braft::rpc_auth::verify_twopc_proof(
+                    request.decision_proof(),
+                    request.tx_id(),
+                    braft::rpc_auth::TWOPC_PROOF_DECISION_COMMIT)) {
+                response->set_success(false);
+                response->set_message("Missing or invalid COMMIT TwoPCProof");
+                LOG(WARNING) << "2PC commit rejected: invalid decision proof tx=" << request.tx_id();
+                return;
+            }
+        }
         transaction::CommitRequest app_req;
         app_req.set_tx_id(request.tx_id());
         add_commit_request(app_req);
-        // Ack only after the commit record is APPLIED (receiver credited).
-        // "Already absent" means a duplicate of an applied commit and is a
-        // success, so retries are idempotent.
+        // Ack ONLY once the tombstone confirms COMMIT was durably applied
+        // (never treat "absent from _pending_2pc_txs" as committed).
         bool applied = false;
         {
             std::unique_lock<std::mutex> lock(_mutex);
             applied = _2pc_cv.wait_for(
                 lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
                 [this, &request]() {
-                    return _pending_2pc_txs.count(request.tx_id()) == 0;
+                    auto it = _applied_2pc_outcomes.find(request.tx_id());
+                    return it != _applied_2pc_outcomes.end() && it->second == 1;
                 });
         }
         response->set_success(applied);
@@ -1324,8 +1559,21 @@ private:
             response->set_success(false);
             return;
         }
+        if (braft::FLAGS_require_twopc_proof) {
+            if (!request.has_decision_proof() ||
+                !braft::rpc_auth::verify_twopc_proof(
+                    request.decision_proof(),
+                    request.tx_id(),
+                    braft::rpc_auth::TWOPC_PROOF_DECISION_ABORT)) {
+                response->set_success(false);
+                response->set_message("Missing or invalid ABORT TwoPCProof");
+                LOG(WARNING) << "2PC abort rejected: invalid decision proof tx=" << request.tx_id();
+                return;
+            }
+        }
         transaction::AbortRequest app_req;
         app_req.set_tx_id(request.tx_id());
+        app_req.set_participant_tombstone(true);
         add_abort_request(app_req);
         bool applied = false;
         {
@@ -1333,7 +1581,8 @@ private:
             applied = _2pc_cv.wait_for(
                 lock, std::chrono::milliseconds(FLAGS_two_pc_apply_wait_ms),
                 [this, &request]() {
-                    return _pending_2pc_txs.count(request.tx_id()) == 0;
+                    auto it = _applied_2pc_outcomes.find(request.tx_id());
+                    return it != _applied_2pc_outcomes.end() && it->second == -1;
                 });
         }
         response->set_success(applied);
@@ -1355,11 +1604,19 @@ private:
     std::atomic<bool> _recovery_done;
     
     std::mutex _mutex;
+    std::string _last_block_hash;
     std::unordered_map<std::string, AccountState> _accounts;
     std::unordered_map<std::string, Transaction> _pending_2pc_txs;
     // tx_id -> 1 (COMMIT decision) / -1 (ABORT decision). Present only between
     // the DECISION record applying and the FINALIZE record applying.
     std::unordered_map<std::string, int> _decided_2pc;
+    // tx_id -> 1 (COMMIT applied) / -1 (ABORT applied). Durable tombstone so
+    // absent-from-pending is never confused with already-applied, and delayed
+    // Prepares cannot wedge _pending_2pc_txs after an Abort.
+    std::unordered_map<std::string, int8_t> _applied_2pc_outcomes;
+    // Signed TwoPCProof certificates keyed by tx_id (PREPARE on participant,
+    // DECISION_COMMIT/DECISION_ABORT on coordinator).
+    std::unordered_map<std::string, braft::TwoPCProof> _2pc_proofs;
     // Wakes the Prepare/Commit/Abort RPC handlers when a record is applied.
     std::condition_variable _2pc_cv;
     std::unordered_map<std::string, std::string> _shard_confs;
@@ -1405,7 +1662,17 @@ public:
                 const SubmitTxRequest* request,
                 SubmitTxResponse* response,
                 google::protobuf::Closure* done) {
-        
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request) ||
+            !transaction::auth::verify(request->tx())) {
+            cntl->SetFailed(EPERM, "SubmitTx ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
+
         int64_t submit_recv_us = butil::gettimeofday_us();
         // LOG(INFO) << "SubmitTx called for " << request->tx().tx_id();
         if (!_fsm->is_leader()) {
@@ -1416,9 +1683,9 @@ public:
             return;
         }
 
-        // 保留 client 打入的 start_timestamp_us 来获取包含排队/网络等真实的完整端到端延迟
+        // Preserve client-stamped start_timestamp_us (and keep signed Transaction immutable when auth is enabled).
         Transaction tx = request->tx();
-        if (!tx.has_start_timestamp_us()) {
+        if (!tx.has_start_timestamp_us() && !braft::FLAGS_enable_crypto_auth) {
             tx.set_start_timestamp_us(submit_recv_us);
         }
         _fsm->record_submit_receive(tx, submit_recv_us);
@@ -1436,46 +1703,70 @@ public:
                  const PrepareRequest* request,
                  PrepareResponse* response,
                  google::protobuf::Closure* done) {
-        brpc::ClosureGuard done_guard(done);
-        if (!_fsm->is_leader()) {
-            response->set_vote(false);
-            response->set_message("Not leader");
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request) ||
+            !transaction::auth::verify(request->tx())) {
+            cntl->SetFailed(EPERM, "Prepare ECDSA signature verification failed");
+            if (done) done->Run();
             return;
         }
-        _fsm->add_prepare_request(*request);
-        response->set_vote(true);
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
+        brpc::ClosureGuard done_guard(done);
+        response->set_vote(false);
+        response->set_message("Legacy BlockchainService::Prepare disabled; use RaftService.prepare");
     }
 
     void Commit(google::protobuf::RpcController* controller,
                 const CommitRequest* request,
                 CommitResponse* response,
                 google::protobuf::Closure* done) {
-        brpc::ClosureGuard done_guard(done);
-        if (!_fsm->is_leader()) {
-            response->set_success(false);
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "Commit ECDSA signature verification failed");
+            if (done) done->Run();
             return;
         }
-        _fsm->add_commit_request(*request);
-        response->set_success(true);
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
+        brpc::ClosureGuard done_guard(done);
+        response->set_success(false);
+        cntl->SetFailed(ENOSYS, "Legacy BlockchainService::Commit disabled; use RaftService.commit");
     }
 
     void Abort(google::protobuf::RpcController* controller,
                const AbortRequest* request,
                AbortResponse* response,
                google::protobuf::Closure* done) {
-        brpc::ClosureGuard done_guard(done);
-        if (!_fsm->is_leader()) {
-            response->set_success(false);
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "Abort ECDSA signature verification failed");
+            if (done) done->Run();
             return;
         }
-        _fsm->add_abort_request(*request);
-        response->set_success(true);
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
+        brpc::ClosureGuard done_guard(done);
+        response->set_success(false);
+        cntl->SetFailed(ENOSYS, "Legacy BlockchainService::Abort disabled; use RaftService.abort");
     }
     
     void QueryAccount(google::protobuf::RpcController* controller,
                       const AccountQueryRequest* request,
                       AccountQueryResponse* response,
                       google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "QueryAccount ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         auto state = _fsm->get_account_state(request->account());
         // LOG(INFO) << "QueryAccount " << request->account() << " returning balance " << state.balance;
@@ -1487,6 +1778,15 @@ public:
                     const StoreChunkRequest* request,
                     StoreChunkResponse* response,
                     google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "StoreChunk ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         // This legacy BlockchainService path carries no generation tag. An
         // untagged (0,0) store may fill an empty slot but can never overwrite a
@@ -1506,6 +1806,15 @@ public:
                   const GetChunkRequest* request,
                   GetChunkResponse* response,
                   google::protobuf::Closure* done) {
+        brpc::Controller* cntl = static_cast<brpc::Controller*>(controller);
+        if (!transaction::auth::verify(*request)) {
+            cntl->SetFailed(EPERM, "GetChunk ECDSA signature verification failed");
+            if (done) done->Run();
+            return;
+        }
+        done = braft::crypto::wrap_signing_closure(cntl, done, [response]() {
+            return transaction::auth::sign(response);
+        });
         brpc::ClosureGuard done_guard(done);
         int64_t term = 0;
         int64_t ec_seq = 0;
