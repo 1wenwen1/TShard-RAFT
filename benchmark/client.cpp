@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <atomic>
+#include <unistd.h>
 #include "transaction.pb.h"
 
 // ======================== Core Performance Tuning Flags ========================
@@ -355,7 +356,10 @@ static void* sender(void* arg) {
         done->cntl.set_timeout_ms(FLAGS_timeout_ms);
         
         transaction::Transaction* tx = done->request.mutable_tx();
-        tx->set_tx_id(std::to_string(butil::gettimeofday_us()) + "_" + std::to_string(butil::fast_rand_less_than(100000)));
+        static std::atomic<uint64_t> g_tx_seq{0};
+        tx->set_tx_id(std::to_string(butil::gettimeofday_us()) + "_" +
+                      std::to_string(getpid()) + "_" +
+                      std::to_string(g_tx_seq.fetch_add(1, std::memory_order_relaxed)));
         tx->set_sender(sender_acc);
         tx->set_receiver(receiver_acc);
         tx->set_amount(1);

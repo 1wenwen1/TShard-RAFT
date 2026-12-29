@@ -1645,9 +1645,10 @@ private:
 
     std::unordered_map<std::string, std::pair<transaction::SubmitTxResponse*, google::protobuf::Closure*>> _pending_client_rpcs;
 
-    void register_client_rpc(const std::string& tx_id, transaction::SubmitTxResponse* response, google::protobuf::Closure* done) {
+    bool register_client_rpc(const std::string& tx_id, transaction::SubmitTxResponse* response, google::protobuf::Closure* done) {
         std::lock_guard<std::mutex> lock(_mutex);
-        _pending_client_rpcs[tx_id] = std::make_pair(response, done);
+        auto res = _pending_client_rpcs.emplace(tx_id, std::make_pair(response, done));
+        return res.second;
     }
 
 };
@@ -1691,9 +1692,14 @@ public:
         if (!tx.has_start_timestamp_us() && !braft::FLAGS_enable_crypto_auth) {
             tx.set_start_timestamp_us(submit_recv_us);
         }
+        if (!_fsm->register_client_rpc(tx.tx_id(), response, done)) {
+            response->set_success(false);
+            response->set_message("Duplicate tx_id");
+            g_server_latency << 1;
+            if (done) done->Run();
+            return;
+        }
         _fsm->record_submit_receive(tx, submit_recv_us);
-        // register the RPC
-        _fsm->register_client_rpc(tx.tx_id(), response, done);
         
         // keep original behavior: add to mempool and count qps
         _fsm->add_to_mempool(tx);
