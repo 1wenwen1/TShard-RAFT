@@ -360,43 +360,11 @@ void BlockProducer::produce_block() {
         return;
     }
 
-    // [EC barrier] EC chunks are distributed BEFORE the block enters the Raft
-    // log, and the block is proposed only after enough holders have accepted
-    // their chunk. This makes "committed => recoverable" structural: an entry
-    // can never be replicated (let alone committed) without its chunk set.
-    // A failure returns the items to the pools and does not consume a height;
-    // the next tick reuses the same height with a larger ec_seq, and the
-    // (term, ec_seq) tag on every chunk keeps the old generation from ever
-    // mixing into the new one (see ECManager::store_chunk).
-    if (_enable_ec) {
-        ECManager* ec_mgr = (_node ? _node->ec_manager() : NULL);
-        if (ec_mgr == NULL || _remote_peers.empty()) {
-            LOG(ERROR) << "EC is enabled but ec_manager/peers are missing; "
-                       << "refusing to propose block height=" << block.height;
-            readd_items(txs, prepares, commits, aborts, ref_msgs);
-            return;
-        }
-        const int64_t term = _node->leader_term();
-        if (term < 0) {
-            // Leadership was lost between the loop's is_leader() check and
-            // here. Do not distribute: a chunk tagged with the new term would
-            // collide with the actual new leader's generation.
-            LOG(WARNING) << "Not leader anymore; block height=" << block.height
-                         << " not proposed";
-            readd_items(txs, prepares, commits, aborts, ref_msgs);
-            return;
-        }
-        const int64_t ec_seq = ec_mgr->next_attempt_seq();
-        const int required_acks = ec_mgr->k();
-        if (!ec_mgr->encode_and_distribute_sync(
-                block.data, block.height, _remote_peers, _current_group,
-                term, ec_seq, required_acks, FLAGS_ec_distribute_timeout_ms)) {
-            LOG(WARNING) << "EC barrier failed for height=" << block.height
-                         << "; block not proposed, items returned to the pools";
-            readd_items(txs, prepares, commits, aborts, ref_msgs);
-            return;
-        }
-    }
+    // [EC ordering] Intra-shard Raft consensus (propose + majority vote) runs
+    // FIRST. Global EC encoding/chunk distribution and waiting for 2f+1 ACKs
+    // now execute AFTER commit inside the StateMachine on_apply() commit gate
+    // (benchmark/server.cpp) before side effects, TwoPCProof release, or
+    // client replies are emitted.
 
     // submit the block to Raft as a Task
     Task task;

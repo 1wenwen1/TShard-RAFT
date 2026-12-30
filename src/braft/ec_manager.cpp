@@ -85,7 +85,8 @@ void ECManager::start_stats_dump_timer() {
 
 // ---- ECManager ----
 
-ECManager::ECManager(int k, int m) : _k(k), _m(m), _coder(new ErasureCoder(k, m)), _node(NULL) {}
+ECManager::ECManager(int k, int m)
+    : _k(k), _m(m), _required_acks(k), _coder(new ErasureCoder(k, m)), _node(NULL) {}
 
 ECManager::~ECManager() {
     delete _coder;
@@ -199,8 +200,7 @@ bool ECManager::verify_reconstruction(const std::string& original_data, int64_t 
 
     if (fetched_chunks.size() >= (size_t)_k) {
         std::string decoded_data;
-        int chunk_size = (original_data.size() + _k - 1) / _k;
-        if (chunk_size == 0) chunk_size = 1;
+        const int chunk_size = (int)fetched_chunks[0].size();
 
         if (_coder->decode(fetched_chunks, fetched_indices, chunk_size, decoded_data)) {
             if (decoded_data.size() >= original_data.size()) {
@@ -224,15 +224,37 @@ bool ECManager::verify_reconstruction(const std::string& original_data, int64_t 
     return false;
 }
 
-// ======== Synchronous EC barrier (distribution precedes consensus) ========
+// ======== Synchronous EC availability gate (runs AFTER consensus) ========
 //
 // Every chunk of one attempt carries the same (term, ec_seq) tag. Holders keep
-// the largest tag per slot, so an aborted attempt that reused a height, or a
-// late StoreChunk from a deposed leader, can never mix into the generation that
-// actually got committed. Recovery groups by this tag and decodes only the
-// newest group.
+// the largest tag per slot, so a late StoreChunk from a deposed leader or an
+// earlier attempt can never mix into the generation that actually got committed.
+// Recovery groups by this tag and decodes only the newest group.
 
 namespace {
+
+// Persistent channel cache for outbound StoreChunk RPCs so distributing N
+// chunks (e.g. N=1000) reuses TCP connections instead of dialing N fresh
+// channels per committed block. brpc::Channel is thread-safe for concurrent use.
+std::shared_ptr<brpc::Channel> send_channel(const PeerId& peer) {
+    static std::mutex mu;
+    static std::map<std::string, std::shared_ptr<brpc::Channel>> cache;
+    const std::string key = peer.to_string();
+    std::lock_guard<std::mutex> guard(mu);
+    auto it = cache.find(key);
+    if (it != cache.end()) {
+        return it->second;
+    }
+    std::shared_ptr<brpc::Channel> ch(new brpc::Channel());
+    brpc::ChannelOptions opt;
+    opt.connect_timeout_ms = FLAGS_raft_rpc_channel_connect_timeout_ms;
+    opt.timeout_ms = -1;  // per-RPC deadline is set on brpc::Controller
+    if (ch->Init(peer.addr, &opt) != 0) {
+        return std::shared_ptr<brpc::Channel>();
+    }
+    cache[key] = ch;
+    return ch;
+}
 
 // Shared by every send bthread of one attempt. The barrier returns as soon as
 // |required_acks| chunks are accepted, so the context must outlive the caller:
@@ -269,17 +291,16 @@ void* chunk_send_bthread(void* varg) {
             remaining_ms = 0x7fffffffLL;
         }
 
-        brpc::Channel channel;
-        brpc::ChannelOptions opt;
-        opt.connect_timeout_ms = FLAGS_raft_rpc_channel_connect_timeout_ms;
-        opt.timeout_ms = (int)remaining_ms;
-        if (channel.Init(a->peer.addr, &opt) != 0) {
-            LOG(WARNING) << "[EC] Fail to init channel to " << a->peer;
+        std::shared_ptr<brpc::Channel> ch = send_channel(a->peer);
+        if (!ch) {
+            LOG(WARNING) << "[EC] Fail to init cached channel to " << a->peer;
             break;
         }
 
-        RaftService_Stub stub(&channel);
+        RaftService_Stub stub(ch.get());
         brpc::Controller cntl;
+        cntl.set_timeout_ms((int)remaining_ms);
+        cntl.set_max_retry(0);
         StoreChunkRequest request;
         request.set_block_height(a->height);
         request.set_chunk_index(a->chunk_index);
@@ -392,7 +413,7 @@ bool ECManager::encode_and_distribute_sync(
     if (acks < required_acks) {
         LOG(WARNING) << "[EC] barrier FAILED at height=" << block_height
                      << ": " << acks << "/" << required_acks
-                     << " ACKs — block will not be proposed";
+                     << " ACKs — availability proof withheld";
         return false;
     }
     {
@@ -443,53 +464,85 @@ static std::shared_ptr<brpc::Channel> recovery_channel(const PeerId& peer) {
 }
 
 // One chunk fetch. Runs on its own bthread so the K+M fetches of a single block
-// overlap instead of costing K+M serial round trips.
-struct ChunkFetchArg {
-    const std::string* self_shard;
-    int64_t height;
-    const std::pair<PeerId, std::string>* peer;
-    int chunk_index;
-    bool ok;
-    int64_t term;
-    int64_t ec_seq;
+// overlap instead of costing K+M serial round trips. Uses shared ownership so
+// reconstruct_block() can return once enough chunks arrive without waiting on
+// slow or unreachable peers.
+struct ChunkFetchSlot {
+    bool ok = false;
+    int chunk_index = 0;
+    int64_t term = 0;
+    int64_t ec_seq = 0;
     std::string data;
+    std::atomic<bool> done{false};
+};
+
+struct RecoveryFetchCtx {
+    std::string self_shard;
+    int64_t height = 0;
+    std::vector<std::pair<PeerId, std::string>> peers;
+    std::unique_ptr<ChunkFetchSlot[]> slots;
+    std::atomic<int> ok_count{0};
+    std::atomic<int> inflight{0};
+};
+
+struct ChunkFetchArg {
+    std::shared_ptr<RecoveryFetchCtx> ctx;
+    int slot_index = 0;
+    int chunk_index = 0;
+    int64_t deadline_us = 0;
 };
 
 static void* chunk_fetch_bthread(void* varg) {
-    ChunkFetchArg* a = (ChunkFetchArg*)varg;
-    a->ok = false;
-    a->term = 0;
-    a->ec_seq = 0;
-    std::shared_ptr<brpc::Channel> ch = recovery_channel(a->peer->first);
-    if (!ch) {
-        return NULL;
-    }
-    RaftService_Stub stub(ch.get());
-    brpc::Controller cntl;
-    GetChunkRequest request;
-    request.set_block_height(a->height);
-    request.set_chunk_index(a->chunk_index);
-    request.set_source_shard(*a->self_shard);
-    request.set_group_id(a->peer->second);
-    request.set_peer_id(a->peer->first.to_string());
-    if (!rpc_auth::sign(&request)) {
-        return NULL;
+    std::unique_ptr<ChunkFetchArg> a((ChunkFetchArg*)varg);
+    RecoveryFetchCtx* ctx = a->ctx.get();
+    ChunkFetchSlot& slot = ctx->slots[a->slot_index];
+    slot.ok = false;
+    slot.chunk_index = a->chunk_index;
+    slot.term = 0;
+    slot.ec_seq = 0;
+
+    int64_t remaining_ms = (a->deadline_us - butil::gettimeofday_us()) / 1000;
+    if (remaining_ms > 0) {
+        if (remaining_ms > 0x7fffffffLL) {
+            remaining_ms = 0x7fffffffLL;
+        }
+        const auto& target = ctx->peers[a->slot_index];
+        std::shared_ptr<brpc::Channel> ch = recovery_channel(target.first);
+        if (ch) {
+            RaftService_Stub stub(ch.get());
+            brpc::Controller cntl;
+            cntl.set_timeout_ms((int)remaining_ms);
+            cntl.set_max_retry(0);
+            GetChunkRequest request;
+            request.set_block_height(ctx->height);
+            request.set_chunk_index(a->chunk_index);
+            request.set_source_shard(ctx->self_shard);
+            request.set_group_id(target.second);
+            request.set_peer_id(target.first.to_string());
+            if (rpc_auth::sign(&request)) {
+                GetChunkResponse response;
+                stub.get_chunk(&cntl, &request, &response, NULL);
+                if (!cntl.Failed() && rpc_auth::verify(response) &&
+                    response.success() && !response.chunk_data().empty()) {
+                    slot.ok = true;
+                    slot.term = response.term();
+                    slot.ec_seq = response.ec_seq();
+                    slot.data = response.chunk_data();
+                } else {
+                    LOG(WARNING) << "[Shard-Recovery] chunk fetch failed idx=" << a->chunk_index
+                                 << " from " << target.first << " for height=" << ctx->height
+                                 << " err=" << (cntl.Failed() ? cntl.ErrorText() : "success=false/empty");
+                }
+            }
+        }
     }
 
-    GetChunkResponse response;
-    stub.get_chunk(&cntl, &request, &response, NULL);
-    if (!cntl.Failed() && rpc_auth::verify(response) && response.success() && !response.chunk_data().empty()) {
-        a->ok = true;
-        a->term = response.term();
-        a->ec_seq = response.ec_seq();
-        a->data = response.chunk_data();
-    } else {
-        // Rare and diagnostically useful -- keep it, unlike the per-chunk success
-        // line which used to emit ~5 log lines per block per node.
-        LOG(WARNING) << "[Shard-Recovery] chunk fetch failed idx=" << a->chunk_index
-                     << " from " << a->peer->first << " for height=" << a->height
-                     << " err=" << (cntl.Failed() ? cntl.ErrorText() : "success=false/empty");
+    const bool got_ok = slot.ok;
+    slot.done.store(true, std::memory_order_release);
+    if (got_ok) {
+        ctx->ok_count.fetch_add(1, std::memory_order_release);
     }
+    ctx->inflight.fetch_sub(1, std::memory_order_release);
     return NULL;
 }
 
@@ -501,56 +554,53 @@ std::string ECManager::reconstruct_block(const std::string& self_shard, int64_t 
         return "";
     }
 
-    // Chunks are distributed one-per-peer: peers[i] stores chunk i for
-    // i in [0, K+M). Rotating the peer list here would pair peer (start+i)
-    // with chunk i — a mismatch that makes every fetch MISS. Query peers in
-    // their original order so each peer is asked for the chunk it actually holds.
-    std::vector<std::pair<PeerId, std::string>> rotated = peers;
-
     std::vector<std::string> fetched_chunks;
     std::vector<int> fetched_indices;
 
-    // Fetch all K+M candidate chunks CONCURRENTLY. Distribution puts chunk i on
-    // peers[i] ONLY, so peers[0..K+M-1] is the complete set of holders -- there is
-    // no second copy further down the list, which is why the old serial loop's
-    // extra passes were dead weight. Serial fetching cost K+M round trips per
-    // block: measured 3.99 ms/block at ~1 ms LAN RTT, i.e. ~11 s for a 2802-block
-    // recovery, and it scales linearly with RTT.
+    // Fetch all K+M candidate chunks CONCURRENTLY and return once enough
+    // responses arrive (wait for min(n_try, _required_acks) so Byzantine/stale
+    // generations cannot mask the committed 2f+1 quorum, or until all finish /
+    // deadline expires).
     const int kpm = _k + _m;
-    const int n_try = std::min((int)rotated.size(), kpm);
-    std::vector<ChunkFetchArg> args(n_try);
-    std::vector<bthread_t> tids;
-    tids.reserve(n_try);
+    const int n_try = std::min((int)peers.size(), kpm);
+    const int target_ok = std::min(n_try, std::max(_k, _required_acks));
+    const int64_t deadline_us = butil::gettimeofday_us() + 2000LL * 1000LL;
+
+    std::shared_ptr<RecoveryFetchCtx> ctx = std::make_shared<RecoveryFetchCtx>();
+    ctx->self_shard = self_shard;
+    ctx->height = height;
+    ctx->peers.assign(peers.begin(), peers.begin() + n_try);
+    ctx->slots = std::make_unique<ChunkFetchSlot[]>(n_try);
+    ctx->inflight.store(n_try, std::memory_order_relaxed);
+
     for (int i = 0; i < n_try; ++i) {
-        args[i].self_shard = &self_shard;
-        args[i].height = height;
-        args[i].peer = &rotated[i];
-        args[i].chunk_index = i % kpm;
-        args[i].ok = false;
-        args[i].term = 0;
-        args[i].ec_seq = 0;
+        ChunkFetchArg* a = new ChunkFetchArg();
+        a->ctx = ctx;
+        a->slot_index = i;
+        a->chunk_index = i % kpm;
+        a->deadline_us = deadline_us;
         bthread_t tid;
-        if (bthread_start_background(&tid, NULL, chunk_fetch_bthread, &args[i]) == 0) {
-            tids.push_back(tid);
-        } else {
-            chunk_fetch_bthread(&args[i]);   // cannot start a bthread: fetch inline
+        if (bthread_start_background(&tid, NULL, chunk_fetch_bthread, a) != 0) {
+            chunk_fetch_bthread(a);   // cannot start a bthread: fetch inline
         }
     }
-    for (size_t i = 0; i < tids.size(); ++i) {
-        bthread_join(tids[i], NULL);
+
+    while (ctx->ok_count.load(std::memory_order_acquire) < target_ok &&
+           ctx->inflight.load(std::memory_order_acquire) > 0) {
+        if (butil::gettimeofday_us() >= deadline_us) {
+            break;
+        }
+        bthread_usleep(200);
     }
 
-    // Group fetched chunks by generation tag. Holders keep only the newest
-    // generation per slot, so the largest tag present is the attempt that was
-    // committed; anything older is a partially-overwritten aborted attempt or a
-    // late write from a deposed leader. Never fall back to a smaller group:
-    // serving stale fragments as committed data is worse than failing loudly.
+    // Group fetched chunks by generation tag. Only read slots whose release
+    // flag is set so late bthreads never race with the caller.
     typedef std::pair<int64_t, int64_t> EcTag;
     std::map<EcTag, std::vector<std::pair<int, std::string>>> groups;
     for (int i = 0; i < n_try; ++i) {
-        if (args[i].ok) {
-            groups[EcTag(args[i].term, args[i].ec_seq)].push_back(
-                std::make_pair(args[i].chunk_index, args[i].data));
+        if (ctx->slots[i].done.load(std::memory_order_acquire) && ctx->slots[i].ok) {
+            groups[EcTag(ctx->slots[i].term, ctx->slots[i].ec_seq)].push_back(
+                std::make_pair(ctx->slots[i].chunk_index, ctx->slots[i].data));
         }
     }
 
@@ -657,13 +707,15 @@ int64_t ECManager::discover_max_height(const std::string& self_shard,
             size_t pi = t % peers.size();
             int chunk_index = t % (_k + _m);
 
-            brpc::Channel channel;
-            if (channel.Init(peers[pi].first.addr, &opt) != 0) {
+            std::shared_ptr<brpc::Channel> ch = recovery_channel(peers[pi].first);
+            if (!ch) {
                 continue;  // try next peer
             }
 
-            RaftService_Stub stub(&channel);
+            RaftService_Stub stub(ch.get());
             brpc::Controller cntl;
+            cntl.set_timeout_ms(opt.timeout_ms);
+            cntl.set_max_retry(0);
             GetChunkRequest request;
             request.set_block_height(mid);
             request.set_chunk_index(chunk_index);

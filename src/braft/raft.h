@@ -689,6 +689,7 @@ struct NodeOptions {
     bool enable_ec;
     int ec_k;
     int ec_m;
+    int ec_required_acks;
     // [新增] 区块生产间隔 (ms)
     // 默认: 1000
     int block_interval;
@@ -720,6 +721,7 @@ inline NodeOptions::NodeOptions()
     , enable_ec(false)
     , ec_k(-1)
     , ec_m(-1)
+    , ec_required_acks(-1)
     , block_interval(1000)
     , max_items_per_block(0)
 {}

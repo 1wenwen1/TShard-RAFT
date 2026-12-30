@@ -44,9 +44,13 @@ DEFINE_int32(initial_account_num, 10, "Number of initial accounts to create (Use
 DEFINE_int32(block_interval, 5000, "Block production interval");
 DEFINE_int32(max_items_per_block, 2000, "Max items (txs) per block");
 DEFINE_int32(hot_map_reserve, 262144, "Initial bucket count for hot benchmark maps");
-DEFINE_int32(EC_K, 2, "Erasure Coding K parameter");
-DEFINE_int32(EC_M, 1, "Erasure Coding M parameter");
+DEFINE_int32(EC_K, 2, "Erasure Coding K parameter (legacy fallback when -all_conf is empty)");
+DEFINE_int32(EC_M, 1, "Erasure Coding M parameter (legacy fallback when -all_conf is empty)");
+DEFINE_int32(ec_f, -1,
+             "Fault threshold f for EC:(f+1, N) and 2f+1 ACK gate. "
+             "-1 derives f = (N - 1) / 4 from total nodes N in -all_conf.");
 DEFINE_bool(enable_ec, false, "Enable Erasure Coding distribution");
+DECLARE_int32(ec_distribute_timeout_ms);
 
 // [Block-TPS saturation] -saturate_blocks_for_tps is defined in libbraft
 // (block_producer.cpp). When on, the block factory pads under-full blocks with
@@ -573,7 +577,9 @@ public:
         LOG(INFO) << "[Shard-Recovery] ========================================";
         LOG(INFO) << "[Shard-Recovery] Starting EC shard recovery";
         LOG(INFO) << "[Shard-Recovery] Group=" << FLAGS_group
-                  << " EC_K=" << FLAGS_EC_K << " EC_M=" << FLAGS_EC_M
+                  << " EC_K=" << ec_mgr->k()
+                  << " EC_M=" << ec_mgr->m()
+                  << " required_acks=" << ec_mgr->required_acks()
                   << " Peers=" << ec_peers.size();
         LOG(INFO) << "[Shard-Recovery] ========================================";
 
@@ -671,11 +677,43 @@ public:
     // Process each block and update the state accordingly
     void on_apply(braft::Iterator& iter) {
         for (; iter.valid(); iter.next()) {
+            const std::string raw_block = iter.data().to_string();
             Block block;
-            butil::IOBufAsZeroCopyInputStream wrapper(iter.data());
-            if (block.ParseFromZeroCopyStream(&wrapper)) {
-                process_block(block);
+            if (!block.ParseFromArray(raw_block.data(), (int)raw_block.size())) {
+                if (iter.done()) {
+                    iter.done()->Run();
+                }
+                continue;
             }
+            // [EC commit gate — consensus FIRST, then global EC distribution]
+            // Intra-shard Raft majority vote has already committed this block.
+            // On the leader, encode into N chunks, distribute globally across
+            // all N nodes, and wait for >= 2f+1 ACKs BEFORE releasing proofs,
+            // launching 2PC RPCs, or replying to clients.
+            bool ec_ok = true;
+            if (FLAGS_enable_ec && is_leader()) {
+                ec_ok = false;
+                braft::ECManager* ec_mgr = (_node ? _node->ec_manager() : nullptr);
+                auto ec_peers = (_node && _node->block_producer())
+                    ? _node->block_producer()->get_ec_peers()
+                    : std::vector<std::pair<braft::PeerId, std::string>>();
+                const int64_t term = _leader_term.load(std::memory_order_acquire);
+                if (ec_mgr && !ec_peers.empty() && term > 0) {
+                    const int64_t ec_seq = ec_mgr->next_attempt_seq();
+                    const int req_acks = ec_mgr->required_acks();
+                    ec_ok = ec_mgr->encode_and_distribute_sync(
+                        raw_block, block.header().height(), ec_peers,
+                        FLAGS_group, term, ec_seq, req_acks,
+                        FLAGS_ec_distribute_timeout_ms);
+                } else {
+                    LOG(ERROR) << "[EC] post-consensus gate unavailable height="
+                               << block.header().height()
+                               << " ec_mgr=" << (ec_mgr != nullptr)
+                               << " peers=" << ec_peers.size()
+                               << " term=" << term;
+                }
+            }
+            process_block(block, ec_ok);
             // braft closure
             // check Closure* done() in  raft.h for more info
             if (iter.done()) {
@@ -1093,7 +1131,7 @@ private:
         return braft::rpc_auth::sign(out);
     }
 
-    bool process_block(const Block& block) {
+    bool process_block(const Block& block, bool ec_available = true) {
         std::unique_lock<std::mutex> lock(_mutex);
         struct CoordinatorLaunch {
             std::string tx_id;
@@ -1138,13 +1176,15 @@ private:
                 continue;
             }
             _pending_2pc_txs[req.tx_id()] = req.tx();
-            braft::TwoPCProof proof;
-            if (build_and_sign_twopc_proof(req.tx_id(),
-                                           braft::rpc_auth::TWOPC_PROOF_PREPARE,
-                                           applied_height,
-                                           applied_block_hash,
-                                           &proof)) {
-                _2pc_proofs[req.tx_id()] = proof;
+            if (ec_available) {
+                braft::TwoPCProof proof;
+                if (build_and_sign_twopc_proof(req.tx_id(),
+                                               braft::rpc_auth::TWOPC_PROOF_PREPARE,
+                                               applied_height,
+                                               applied_block_hash,
+                                               &proof)) {
+                    _2pc_proofs[req.tx_id()] = proof;
+                }
             }
             if (is_leader()) {
                 _prepare_apply_map[req.tx_id()] = butil::gettimeofday_us();
@@ -1233,23 +1273,25 @@ private:
                     if (_decided_2pc.find(req.tx_id()) == _decided_2pc.end()) {
                         _decided_2pc[req.tx_id()] = 1;
                         std::string proof_data;
-                        braft::TwoPCProof proof;
-                        if (build_and_sign_twopc_proof(req.tx_id(),
-                                                       braft::rpc_auth::TWOPC_PROOF_DECISION_COMMIT,
-                                                       applied_height,
-                                                       applied_block_hash,
-                                                       &proof)) {
-                            _2pc_proofs[req.tx_id()] = proof;
-                            proof.SerializeToString(&proof_data);
-                        }
-                        if (is_leader()) {
-                            std::string target_conf = FLAGS_peer_conf;
-                            auto cit = _shard_confs.find(tx.receiver_shard());
-                            if (cit != _shard_confs.end()) {
-                                target_conf = cit->second;
+                        if (ec_available) {
+                            braft::TwoPCProof proof;
+                            if (build_and_sign_twopc_proof(req.tx_id(),
+                                                           braft::rpc_auth::TWOPC_PROOF_DECISION_COMMIT,
+                                                           applied_height,
+                                                           applied_block_hash,
+                                                           &proof)) {
+                                _2pc_proofs[req.tx_id()] = proof;
+                                proof.SerializeToString(&proof_data);
                             }
-                            finish_launches.push_back(
-                                FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, true, proof_data});
+                            if (is_leader()) {
+                                std::string target_conf = FLAGS_peer_conf;
+                                auto cit = _shard_confs.find(tx.receiver_shard());
+                                if (cit != _shard_confs.end()) {
+                                    target_conf = cit->second;
+                                }
+                                finish_launches.push_back(
+                                    FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, true, proof_data});
+                            }
                         }
                     } else {
                         LOG(INFO) << "  [2PC] duplicate COMMIT decision ignored tx=" << req.tx_id();
@@ -1288,23 +1330,25 @@ private:
                         _decided_2pc[req.tx_id()] = -1;
                         _accounts[tx.sender()].balance += tx.amount();
                         std::string proof_data;
-                        braft::TwoPCProof proof;
-                        if (build_and_sign_twopc_proof(req.tx_id(),
-                                                       braft::rpc_auth::TWOPC_PROOF_DECISION_ABORT,
-                                                       applied_height,
-                                                       applied_block_hash,
-                                                       &proof)) {
-                            _2pc_proofs[req.tx_id()] = proof;
-                            proof.SerializeToString(&proof_data);
-                        }
-                        if (is_leader()) {
-                            std::string target_conf = FLAGS_peer_conf;
-                            auto cit = _shard_confs.find(tx.receiver_shard());
-                            if (cit != _shard_confs.end()) {
-                                target_conf = cit->second;
+                        if (ec_available) {
+                            braft::TwoPCProof proof;
+                            if (build_and_sign_twopc_proof(req.tx_id(),
+                                                           braft::rpc_auth::TWOPC_PROOF_DECISION_ABORT,
+                                                           applied_height,
+                                                           applied_block_hash,
+                                                           &proof)) {
+                                _2pc_proofs[req.tx_id()] = proof;
+                                proof.SerializeToString(&proof_data);
                             }
-                            finish_launches.push_back(
-                                FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, false, proof_data});
+                            if (is_leader()) {
+                                std::string target_conf = FLAGS_peer_conf;
+                                auto cit = _shard_confs.find(tx.receiver_shard());
+                                if (cit != _shard_confs.end()) {
+                                    target_conf = cit->second;
+                                }
+                                finish_launches.push_back(
+                                    FinishLaunch{req.tx_id(), tx.receiver_shard(), target_conf, false, proof_data});
+                            }
                         }
                         LOG(INFO) << "  [2PC] Coordinator abort-refund tx=" << req.tx_id() << " to " << tx.sender();
                     } else {
@@ -1391,14 +1435,19 @@ private:
                     _consensus1_start_map.erase(tid);
                 }
                 if (is_leader()) {
-                    queue_client_reply_locked(tx.tx_id(), true, "Intra tx processed successfully", &client_replies);
+                    queue_client_reply_locked(
+                        tx.tx_id(),
+                        ec_available,
+                        ec_available ? "Intra tx processed successfully"
+                                     : "EC availability gate failed",
+                        &client_replies);
                 }
             } else {
                 // [关键修复] Coordinator 开启2PC前必须把自己存入Pending！否则会导致上面的 not found
                 _pending_2pc_txs[tx.tx_id()] = tx;
 
                 // 由 Leader 肩负并唤起异步拉取2PC共识的任务
-                if(is_leader()) {
+                if (is_leader() && ec_available) {
                     std::string tx_data;
                     tx.SerializeToString(&tx_data);
                     std::string target_conf = FLAGS_peer_conf;
@@ -1476,13 +1525,16 @@ private:
                 if (_applied_2pc_outcomes.count(request.tx_id()) > 0) {
                     already_finalized = true;
                 } else {
+                    const int required_ec_acks = (_node && _node->ec_manager())
+                        ? _node->ec_manager()->required_acks()
+                        : FLAGS_EC_K;
                     auto pit = _2pc_proofs.find(request.tx_id());
                     if (pit != _2pc_proofs.end() &&
                         braft::rpc_auth::verify_twopc_proof(
                             pit->second, request.tx_id(),
                             braft::rpc_auth::TWOPC_PROOF_PREPARE, FLAGS_group) &&
-                        (!FLAGS_enable_ec || !pit->second.has_ec_acked() ||
-                         pit->second.ec_acked() >= FLAGS_EC_K)) {
+                        (!FLAGS_enable_ec || (pit->second.has_ec_acked() &&
+                         pit->second.ec_acked() >= required_ec_acks))) {
                         proof_copy = pit->second;
                         proof_ok = true;
                     }
@@ -1853,6 +1905,31 @@ private:
 
 DECLARE_double(gearbox_quorum_ratio);
 
+static int count_all_conf_peers(const std::string& all_conf) {
+    int total = 0;
+    size_t start = 0;
+    while (start <= all_conf.size()) {
+        size_t semi = all_conf.find(';', start);
+        std::string token = (semi == std::string::npos)
+            ? all_conf.substr(start)
+            : all_conf.substr(start, semi - start);
+        size_t colon = token.find(':');
+        if (colon != std::string::npos) {
+            braft::Configuration conf;
+            if (conf.parse_from(token.substr(colon + 1)) == 0) {
+                std::vector<braft::PeerId> peers;
+                conf.list_peers(&peers);
+                total += (int)peers.size();
+            }
+        }
+        if (semi == std::string::npos) {
+            break;
+        }
+        start = semi + 1;
+    }
+    return total;
+}
+
 int main(int argc, char* argv[]) {
     (void)FLAGS_gearbox_quorum_ratio;
     // Parse gflags
@@ -1917,12 +1994,42 @@ int main(int argc, char* argv[]) {
     node_options.snapshot_uri = prefix + "/snapshot";
     node_options.disable_cli = FLAGS_disable_cli;
     node_options.snapshot_interval_s = FLAGS_snapshot_interval;
-    node_options.ec_k = FLAGS_EC_K;
-    node_options.ec_m = FLAGS_EC_M;
     node_options.block_interval = FLAGS_block_interval;
     node_options.max_items_per_block = FLAGS_max_items_per_block;
     node_options.enable_ec = FLAGS_enable_ec;
     node_options.all_conf = FLAGS_all_conf;
+    if (FLAGS_enable_ec) {
+        const int total_nodes = count_all_conf_peers(FLAGS_all_conf);
+        if (total_nodes > 0) {
+            const int f = (FLAGS_ec_f >= 0) ? FLAGS_ec_f : (total_nodes - 1) / 4;
+            const int ec_k = f + 1;
+            const int ec_m = total_nodes - ec_k;
+            const int ec_req_acks = 2 * f + 1;
+            if (f < 0 || ec_k < 1 || ec_m < 0 || ec_req_acks < 1 ||
+                ec_req_acks > total_nodes || total_nodes > 65535) {
+                LOG(ERROR) << "Invalid EC:(f+1, N) configuration: N=" << total_nodes
+                           << " f=" << f << " k=" << ec_k << " m=" << ec_m
+                           << " required_acks=" << ec_req_acks;
+                return -1;
+            }
+            node_options.ec_k = ec_k;
+            node_options.ec_m = ec_m;
+            node_options.ec_required_acks = ec_req_acks;
+            LOG(INFO) << "[EC] Configured EC:(f+1, N)=(" << ec_k << ", " << total_nodes
+                      << ") f=" << f << " M=" << ec_m
+                      << " required_acks=" << ec_req_acks
+                      << " (mode=" << (FLAGS_ec_f >= 0 ? "fixed_f" : "auto_N_4f_1") << ")";
+        } else {
+            node_options.ec_k = FLAGS_EC_K;
+            node_options.ec_m = FLAGS_EC_M;
+            node_options.ec_required_acks = FLAGS_EC_K;
+            LOG(WARNING) << "[EC] -all_conf empty; falling back to legacy EC_K="
+                         << FLAGS_EC_K << " EC_M=" << FLAGS_EC_M;
+        }
+    } else {
+        node_options.ec_k = FLAGS_EC_K;
+        node_options.ec_m = FLAGS_EC_M;
+    }
 
     if (node.init(node_options) != 0) {
         // LOG(ERROR) << "Fail to init raft node";

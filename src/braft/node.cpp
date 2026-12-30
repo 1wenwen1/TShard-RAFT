@@ -513,6 +513,9 @@ int NodeImpl::init(const NodeOptions& options) {
         if (options.ec_k != -1 && options.ec_m != -1) {
             delete _ec_manager;
             _ec_manager = new ECManager(options.ec_k, options.ec_m);
+            if (options.ec_required_acks > 0) {
+                _ec_manager->set_required_acks(options.ec_required_acks);
+            }
         }
     } else {
         delete _ec_manager;

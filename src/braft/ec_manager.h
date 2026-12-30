@@ -39,6 +39,12 @@ public:
 
     int k() const { return _k; }
     int m() const { return _m; }
+    int required_acks() const { return _required_acks; }
+    void set_required_acks(int r) {
+        if (r > 0) {
+            _required_acks = r;
+        }
+    }
 
     // Leader-local monotonic id of one distribution attempt. Together with the
     // leader term it tags every chunk of that attempt: holders keep, per
@@ -50,14 +56,13 @@ public:
         return _attempt_seq.fetch_add(1, std::memory_order_relaxed) + 1;
     }
 
-    // Blocking EC barrier. Encodes |data| and sends all K+M chunks to
-    // |peers|[0..K+M) in parallel; returns true iff at least |required_acks|
-    // holders accepted their chunk before |timeout_ms| elapsed.
+    // Blocking EC availability gate. Encodes |data| into K+M chunks and sends
+    // them to |peers|[0..K+M) in parallel using cached brpc::Channels; returns
+    // true iff at least |required_acks| holders accepted their chunk before
+    // |timeout_ms| elapsed.
     //
-    // This is the "distribute first, then consensus" gate: the caller must not
-    // append the block to the Raft log unless this returns true. It blocks for
-    // up to |timeout_ms| and must therefore be called WITHOUT any raft lock
-    // held (BlockProducer::produce_block is such a place).
+    // Called after intra-shard Raft consensus commits (in on_apply on the
+    // leader) and WITHOUT any mutex held, since it blocks for up to |timeout_ms|.
     bool encode_and_distribute_sync(
             const std::string& data, int64_t block_height,
             const std::vector<std::pair<PeerId, std::string>>& peers,
@@ -119,6 +124,7 @@ private:
 
     int _k;
     int _m;
+    int _required_acks;
     ErasureCoder* _coder;
     NodeImpl* _node;
     std::atomic<int64_t> _attempt_seq{0};
